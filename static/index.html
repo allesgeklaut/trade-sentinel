@@ -965,6 +965,24 @@
             overflow-y: auto
         }
 
+        .drawer-help-details {
+            border-bottom: 1px solid #12351c
+        }
+
+        .drawer-help-details summary {
+            cursor: pointer;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #318e43;
+            padding: 8px 0;
+            user-select: none
+        }
+
+        .drawer-help-details summary:hover {
+            color: #7aaa81
+        }
+
         .glossary-intro {
             color: #7aaa81;
             margin-bottom: 12px;
@@ -2361,17 +2379,22 @@
         </div>
         <div id="assistant-mode-explain" class="drawer-mode" hidden>
             <div class="ai-header"><b>EXPLAIN</b>
-                <span class="ai-hint">Deterministic help always works — no LLM needed. Ask follow-up questions about
-                    <span id="ai-ticker">the selected stock</span> when a symbol is selected.</span>
+                <span class="ai-hint">Ask follow-up questions about
+                    <span id="ai-ticker">the selected stock</span> when a symbol is selected. The collapsed screen
+                    help below needs no LLM.</span>
             </div>
-            <div id="assistant-help" class="drawer-help"></div>
+            <details id="assistant-help-details" class="drawer-help-details">
+                <summary>Screen help &amp; key words (no LLM needed)</summary>
+                <div id="assistant-help" class="drawer-help"></div>
+            </details>
             <div id="ai-thread" class="ai-thread">
-                <div class="ai-empty">Select a symbol, then ask the local LLM for a read-only explanation.</div>
+                <div class="ai-empty">Select a symbol, then ask the assistant for a read-only explanation.</div>
             </div>
             <form id="ai-form" class="ai-form" onsubmit="return sendChat(event)">
                 <input id="ai-input" autocomplete="off" placeholder="Ask a follow-up question…" disabled>
                 <button id="ai-send" type="submit" disabled>Send</button>
                 <button id="ai-stop" type="button" onclick="stopChat()" disabled>Stop</button>
+                <button type="button" onclick="clearChat()" title="Clear conversation history">Clear</button>
             </form>
         </div>
         <div id="assistant-mode-proposals" class="drawer-mode" hidden>
@@ -2514,13 +2537,18 @@
         }
 
         function openAssistant(mode) {
-            // Contextual default: the Daily Sim paper view opens in
-            // Paper-proposals mode, everything else in Explain mode.
+            // Contextual default on the FIRST open of a page load: the Daily
+            // Sim paper view starts in Paper-proposals mode, everything else
+            // in Explain. Afterwards the drawer reopens in the mode the
+            // user last used, so "Assistant" returns to where they were.
             let m = mode;
             if (!m) {
-                m = (typeof navState !== 'undefined' && navState.workspace === 'paper'
-                    && navState.paperAccount === 'sim') ? 'proposals' : 'explain';
+                m = assistantState.usedOnce
+                    ? assistantState.mode
+                    : ((typeof navState !== 'undefined' && navState.workspace === 'paper'
+                        && navState.paperAccount === 'sim') ? 'proposals' : 'explain');
             }
+            assistantState.usedOnce = true;
             assistantState.open = true;
             const drawer = document.getElementById('assistant-drawer');
             const backdrop = document.getElementById('assistant-backdrop');
@@ -2829,6 +2857,13 @@
                 chatAbortController.abort();
                 chatAbortController = null;
             }
+        }
+
+        function clearChat() {
+            // Abort any in-flight stream, then wipe the thread. The selected
+            // ticker stays; the next question starts a fresh thread.
+            stopChat();
+            resetChat();
         }
 
         async function sendChat(ev) {
