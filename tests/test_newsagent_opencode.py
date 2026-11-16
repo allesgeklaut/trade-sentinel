@@ -1,14 +1,14 @@
-"""Offline tests for the OpenCode-native newsagent branch (app/newsagent.py).
+"""Offline tests for the OpenCode-only newsagent (app/newsagent.py).
 
 The adapter (``app.opencode_backend.run_research``) is mocked: no live
-provider, no MCP, no Exa/Mistral spend. The legacy loop's own tests stay in
-``tests/test_newsagent.py``; this file pins the native branch's selection
-rule, the unchanged verdict/fail-safe contract, the strict tool-trace audit,
-and the additive ``usage`` / ``session_id`` audit fields.
+provider, no external search service, no Exa/Mistral spend. This file
+pins the native branch's backend selection, the frozen prompt + the
+unchanged verdict/fail-safe parser, the strict tool-trace audit, and the
+additive ``usage`` / ``session_id`` audit fields.
 
-The native branch is selected ONLY when ``mcp is None and transport is None``
-AND the active backend's type is ``opencode`` — every injected/legacy path
-must keep the existing loop byte-for-byte.
+The native branch is selected ONLY when the active backend's type is
+``opencode``; with no active OpenCode backend ``run_agent`` returns a
+ConfigError fail-safe record.
 """
 
 from __future__ import annotations
@@ -42,15 +42,6 @@ def _tool_call(*, cid="call_1", status="completed", executed=True,
     entry = {"id": cid, "name": name, "status": status,
              "input": {"query": "ACME news"}, "output": output,
              "error": error, "executed": executed}
-    entry.update(over)
-    return entry
-
-
-def _legacy_trace(*, ok=True, kind="ok", name="searxng_web_search", **over):
-    """The legacy loop's per-call trace shape (accepted for compatibility)."""
-    entry = {"name": name, "arguments": {"query": "ACME news"}, "ok": ok,
-             "kind": kind, "result_chars": 120,
-             "result_head": "search result text"}
     entry.update(over)
     return entry
 
@@ -110,57 +101,13 @@ def _native(monkeypatch, envelope=None, *, raises=None):
     return calls
 
 
-class _FakeMcp:
-    """The legacy loop's injected MCP surface."""
-
-    def __init__(self):
-        self.calls = []
-
-    async def openai_tools(self):
-        return [{"type": "function", "function": {
-            "name": "searxng_web_search", "description": "web search",
-            "parameters": {"type": "object",
-                           "properties": {"query": {"type": "string"}},
-                           "required": ["query"]}}}]
-
-    async def call_tool(self, name, arguments):
-        self.calls.append((name, arguments))
-        return "search result text"
-
-    async def close(self):
-        pass
-
-
-def _turn(text="", calls=None, backend="legacy", model="legacy-model"):
-    return {"text": text, "tool_calls": calls or [], "backend": backend,
-            "model": model, "reasoning": ""}
-
-
-def _call(cid="call_1"):
-    return {"id": cid, "name": "searxng_web_search",
-            "arguments": {"query": "ACME news"},
-            "arguments_raw": '{"query": "ACME news"}'}
-
-
-def _transport(turns):
-    seen = []
-    it = iter(turns)
-
-    async def _t(messages, tools):
-        seen.append((list(messages), tools))
-        return next(it)
-
-    _t.seen = seen
-    return _t
-
-
 # ---------------------------------------------------------------------------
 # The native verdict / audit contract
 # ---------------------------------------------------------------------------
 
 async def test_native_hold_records_adapter_audit(monkeypatch):
     _active_backend(monkeypatch, _opencode_backend())
-    trace = [_event("session.tool.success", id="call_1", name="searxng_web_search",
+    trace = [_event("session.tool.success", id="call_1", name="websearch",
                     executed=True, content=[{"type": "text", "text": "hit"}])]
     calls = _native(monkeypatch, _envelope(
         trace=trace, turns=2, tool_calls=[_tool_call()],
@@ -315,19 +262,6 @@ async def test_native_all_failed_args_keeps_the_model_verdict(monkeypatch):
     assert rec["fail_safe"] is False
 
 
-async def test_native_legacy_shaped_trace_still_accepted(monkeypatch):
-    """A bare call count plus the legacy per-call trace remains accepted."""
-    _active_backend(monkeypatch, _opencode_backend())
-    _native(monkeypatch, _envelope(
-        text=_HOLD, trace=[_legacy_trace()], turns=2, tool_calls=1))
-
-    rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01")
-
-    assert rec["decision"] == "HOLD" and rec["parsed"] is True
-    assert rec["fail_safe"] is False
-    assert rec["tool_calls"] == 1 and rec["trace"] == [_legacy_trace()]
-
-
 async def test_native_partial_success_keeps_the_model_verdict(monkeypatch):
     _active_backend(monkeypatch, _opencode_backend())
     _native(monkeypatch, _envelope(
@@ -382,22 +316,13 @@ async def test_native_incomplete_trace_is_fail_safe(monkeypatch):
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_native_enable_gate_does_not_require_or_obey_searxng(monkeypatch, enabled):
+async def test_native_enable_gate_is_opencode_research_enabled(monkeypatch, enabled):
     _active_backend(monkeypatch, _opencode_backend())
     monkeypatch.setattr(newsagent.settings, "opencode_research_enabled", enabled)
-    for url in ("", "http://legacy-search/mcp"):
-        monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", url)
-        reason = await newsagent.research_disabled_reason()
-        assert (reason is None) is enabled
-        if not enabled:
-            assert "OPENCODE_RESEARCH_ENABLED" in reason
-
-
-async def test_native_flag_does_not_enable_legacy_research(monkeypatch):
-    _active_backend(monkeypatch, {"type": "openai"})
-    monkeypatch.setattr(newsagent.settings, "opencode_research_enabled", True)
-    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "")
-    assert "SEARXNG_MCP_URL" in await newsagent.research_disabled_reason()
+    reason = await newsagent.research_disabled_reason()
+    assert (reason is None) is enabled
+    if not enabled:
+        assert "OPENCODE_RESEARCH_ENABLED" in reason
 
 
 async def test_native_trace_not_a_list_is_fail_safe(monkeypatch):
@@ -499,13 +424,13 @@ async def test_native_adapter_non_dict_is_fail_safe(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Selection: native only for (mcp is None, transport is None, type=opencode)
+# Selection: native only for an active opencode-type backend
 # ---------------------------------------------------------------------------
 
-async def test_native_does_not_require_searxng_mcp_url(monkeypatch):
-    """Native keyless research has no MCP dependency; drivers have a separate flag."""
+async def test_native_run_needs_no_external_search_url(monkeypatch):
+    """Native keyless research has no external search dependency; the
+    drivers' enable flag is separate."""
     _active_backend(monkeypatch, _opencode_backend())
-    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "")
     _native(monkeypatch, _envelope(tool_calls=[_tool_call()], turns=2))
 
     rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01")
@@ -513,72 +438,6 @@ async def test_native_does_not_require_searxng_mcp_url(monkeypatch):
     assert rec["decision"] == "HOLD" and rec["parsed"] is True
     assert rec["error_class"] is None
     assert rec["backend"] == "oc"
-
-
-async def test_injected_mcp_and_transport_keep_the_legacy_loop(monkeypatch):
-    _active_backend(monkeypatch, _opencode_backend())
-    calls = _native(monkeypatch, _envelope())   # must NOT be used
-    mcp = _FakeMcp()
-    transport = _transport([_turn(calls=[_call()]), _turn(text=_HOLD)])
-
-    rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01",
-                                    mcp=mcp, transport=transport)
-
-    assert rec["decision"] == "HOLD" and rec["parsed"] is True
-    assert rec["tool_calls"] == 1 and rec["turns"] == 2
-    assert rec["backend"] == "legacy" and rec["model"] == "legacy-model"
-    assert calls == []                          # native adapter never called
-    assert mcp.calls == [("searxng_web_search", {"query": "ACME news"})]
-
-
-async def test_mcp_injection_alone_keeps_the_legacy_loop(monkeypatch):
-    _active_backend(monkeypatch, _opencode_backend())
-    calls = _native(monkeypatch, _envelope())   # must NOT be used
-
-    async def fake_default_transport(messages, tools):
-        return _turn(text=_HOLD)
-
-    monkeypatch.setattr(newsagent, "_default_transport", fake_default_transport)
-    mcp = _FakeMcp()
-
-    rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01",
-                                    mcp=mcp)
-
-    assert rec["decision"] == "HOLD" and rec["parsed"] is True
-    assert rec["backend"] == "legacy"
-    assert calls == []
-
-
-async def test_transport_only_keeps_the_legacy_config_gate(monkeypatch):
-    """A transport-only injection is a legacy path: with no MCP URL it keeps
-    the existing ConfigError fail-safe instead of entering the native branch."""
-    _active_backend(monkeypatch, _opencode_backend())
-    calls = _native(monkeypatch, _envelope())   # must NOT be used
-    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "")
-
-    rec = await newsagent.run_agent(
-        _ctx(), event_id="D:ACME:2026-11-01",
-        transport=_transport([_turn(text=_HOLD)]))
-
-    assert rec["fail_safe"] is True
-    assert rec["error_class"] == "ConfigError"
-    assert "searxng_mcp_url not configured" in rec["fail_reason"]
-    assert calls == []
-
-
-async def test_non_opencode_backend_keeps_the_legacy_loop(monkeypatch):
-    _active_backend(monkeypatch, {"name": "legacy", "type": "ollama",
-                                  "url": "http://test:11434", "model": "m1"})
-    calls = _native(monkeypatch, _envelope())   # must NOT be used
-    mcp = _FakeMcp()
-    transport = _transport([_turn(text=_HOLD)])
-
-    rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01",
-                                    mcp=mcp, transport=transport)
-
-    assert rec["decision"] == "HOLD" and rec["parsed"] is True
-    assert rec["backend"] == "legacy"
-    assert calls == []
 
 
 async def test_native_adapter_call_signature_and_frozen_prompt(monkeypatch):
@@ -615,20 +474,8 @@ async def test_native_adapter_call_signature_and_frozen_prompt(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Additive audit fields on the legacy paths + the ledger context
+# Additive audit fields + the ledger context
 # ---------------------------------------------------------------------------
-
-async def test_legacy_record_has_empty_usage_and_session_id(monkeypatch):
-    mcp = _FakeMcp()
-    transport = _transport([_turn(text=_HOLD)])
-
-    rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01",
-                                    mcp=mcp, transport=transport)
-
-    assert rec["decision"] == "HOLD"
-    assert rec["usage"] is None
-    assert rec["session_id"] == ""
-
 
 async def test_manual_consult_ledger_context_carries_usage_and_session(
         monkeypatch, tmp_path):
@@ -638,7 +485,7 @@ async def test_manual_consult_ledger_context_carries_usage_and_session(
     async def fake_snapshot(as_of, limit=None):
         return ([{"ticker": "AAA"}], {"AAA": {"books": {}}})
 
-    async def fake_run_agent(ctx, *, event_id, mcp=None, transport=None):
+    async def fake_run_agent(ctx, *, event_id):
         return {
             "schema": "newsagent-consult/1", "event_id": event_id,
             "event_type": "D", "prompt_version": "sellshadow/1-d",
@@ -647,7 +494,7 @@ async def test_manual_consult_ledger_context_carries_usage_and_session(
             "parsed": True, "fail_safe": False, "fail_reason": None,
             "error": None, "error_class": None, "latency_ms": 1.0,
             "turns": 2, "tool_calls": 1, "trace": [_event()],
-            "news_source": "searxng-mcp", "backend": "oc",
+            "news_source": "opencode-keyless", "backend": "oc",
             "model": "provider/model",
             "usage": {"input_tokens": 10.0}, "session_id": "ses_123",
         }
@@ -661,7 +508,7 @@ async def test_manual_consult_ledger_context_carries_usage_and_session(
     monkeypatch.setattr(newsagent, "_book_snapshot", fake_snapshot)
     monkeypatch.setattr(newsagent, "run_agent", fake_run_agent)
     monkeypatch.setattr(newsagent, "_record_ledger_row", fake_record)
-    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "http://fake")
+    monkeypatch.setattr(newsagent.settings, "opencode_research_enabled", True)
 
     result = await newsagent.run_manual_consult(
         "AAA", as_of="2026-11-01", out_dir=str(tmp_path))
@@ -670,3 +517,59 @@ async def test_manual_consult_ledger_context_carries_usage_and_session(
     assert captured["context"]["usage"] == {"input_tokens": 10.0}
     assert captured["context"]["session_id"] == "ses_123"
     assert captured["context"]["trace"] == [_event()]
+
+
+# ---------------------------------------------------------------------------
+# The frozen verdict parser (parse_verdict units, moved from
+# tests/test_newsagent.py when the legacy loop was removed)
+# ---------------------------------------------------------------------------
+
+def test_parse_verdict_exit_requires_citations():
+    out = newsagent.parse_verdict(_EXIT)
+    assert out["decision"] == "EXIT" and out["parsed"] is True
+    bad = newsagent.parse_verdict('{"decision": "EXIT", "citations": []}')
+    assert bad["fail_safe"] is True and bad["decision"] == "HOLD"
+
+
+def test_parse_verdict_hold_accepts_empty_citations():
+    out = newsagent.parse_verdict(_HOLD)
+    assert out["decision"] == "HOLD" and out["citations"] == []
+
+
+def test_parse_verdict_lowercase_uppered():
+    out = newsagent.parse_verdict('{"decision": "hold", "citations": []}')
+    assert out["decision"] == "HOLD" and out["parsed"] is True
+
+
+def test_parse_verdict_garbage_is_fail_safe():
+    for text in ("", "no json", "{broken", '["not", "object"]',
+                 '{"decision": "MAYBE"}'):
+        out = newsagent.parse_verdict(text)
+        assert out["fail_safe"] is True and out["decision"] == "HOLD"
+
+
+def test_parse_verdict_non_list_citations_treated_as_empty():
+    out = newsagent.parse_verdict(
+        '{"decision": "EXIT", "citations": "oops", "rationale": "x"}')
+    assert out["fail_safe"] is True  # EXIT without a real citations list
+
+
+# ---------------------------------------------------------------------------
+# Selection: no active OpenCode backend -> ConfigError fail-safe record
+# ---------------------------------------------------------------------------
+
+async def test_no_active_opencode_backend_is_config_fail_safe(monkeypatch):
+    async def none_backend():
+        return {"name": "other", "type": "other"}
+
+    monkeypatch.setattr(newsagent.llm_mod, "current_backend", none_backend)
+    calls = _native(monkeypatch, _envelope())   # must NOT be used
+
+    rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01")
+
+    assert rec["fail_safe"] is True and rec["decision"] == "HOLD"
+    assert rec["error_class"] == "ConfigError"
+    assert "no active OpenCode backend" in rec["fail_reason"]
+    assert rec["turns"] == 0 and rec["tool_calls"] == 0 and rec["trace"] == []
+    assert rec["news_source"] == "opencode-keyless"
+    assert calls == []                          # native adapter never called

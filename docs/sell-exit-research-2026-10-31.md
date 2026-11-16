@@ -1,5 +1,7 @@
 # Sell-side / exit-decision research — 2026-10-31
 
+> **Note 2026-11-16:** The SearXNG MCP research path and the non-OpenCode LLM backends described here were removed; the app is OpenCode-only. This document is kept as a historical design record.
+
 Owner's hypothesis: **"what all these engines do well is buying, but they all
 struggle with selling."** Mandate: research first (papers and publications),
 including whether an LLM could help the sell decision specifically. The owner

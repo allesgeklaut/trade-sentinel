@@ -1,5 +1,7 @@
 # Type-D: the material-news sell consult — design note (2026-10-31)
 
+> **Note 2026-11-16:** The SearXNG MCP research path and the non-OpenCode LLM backends described here were removed; the app is OpenCode-only. This document is kept as a historical design record.
+
 Status: SUPERSEDED (2026-11-01) — by `docs/sell-news-agent-design-2026-11-01.md`:
 the owner rethought the shape completely ("a real agent with native
 function calling … I want the model to decide what to fetch"), and the

@@ -170,7 +170,6 @@ def runtime(tmp_path, monkeypatch, request):
                "url": f"http://127.0.0.1:{port}", "api_key": "test-only-password",
                "model": "sentinel-local/fixture-model#high"}
     monkeypatch.setattr(llm.settings, "llm_backends", json.dumps([backend]))
-    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "")
     monkeypatch.setattr(newsagent.settings, "opencode_research_enabled", True)
     # Keep the real builtin websearch tool, random selection and webfetch.
     # Override ONLY provider executors so every possible search stays loopback.

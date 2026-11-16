@@ -94,7 +94,7 @@ TRADE_SENTINEL_METADATA_KEY = "trade_sentinel"
 DEFAULT_TIMEOUT_S = 120.0
 # Research has no whole-run budget.  This is the matching-session idle window:
 # 1200 s mirrors the legacy per-turn HTTP read bound
-# (settings.ollama_timeout_seconds) without capping the total run.
+# (settings.llm_timeout_seconds) without capping the total run.
 DEFAULT_RESEARCH_TIMEOUT_S = 1200.0
 FETCH_MODELS_TIMEOUT_S = 30.0
 CLEANUP_TIMEOUT_S = 5.0
@@ -1714,7 +1714,7 @@ async def _run_turn(
         normalized_messages = _normalize_messages(messages)
         prompt_text = _prompt_text(normalized_messages)
         normalized_temperature = _validate_temperature(temperature)
-        total = _resolve_timeout(timeout_s, settings.ollama_timeout_seconds)
+        total = _resolve_timeout(timeout_s, settings.llm_timeout_seconds)
         guard = _validate_hang_guard(hang_guard_turns) if hang_guard_turns is not None else None
 
         async with _total_timeout(None if idle_timeout else total):
@@ -2222,7 +2222,7 @@ async def run_research(
     try:
         guard = _validate_hang_guard(hang_guard_turns)
         effective_timeout = (
-            timeout_s if timeout_s is not None else settings.ollama_timeout_seconds
+            timeout_s if timeout_s is not None else settings.llm_timeout_seconds
         )
         async with contextlib.aclosing(
             _run_turn(

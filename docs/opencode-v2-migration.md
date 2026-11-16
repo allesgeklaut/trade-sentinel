@@ -18,21 +18,21 @@ runtime plugin preserves role boundaries and generation settings.
 Activation is explicit and **not a deployment performed by this change**:
 
 1. Provision and verify the isolated runtime, with dedicated authentication.
-2. New setups: `.env.example` now ships the OpenCode entry first with
+2. New setups: `.env.example` now ships the OpenCode entry with
    `sentinel-local/deepseek-v4.1-flash-mistral#low` (thinking effort = the
-   `#variant`, switchable in the dashboard) plus a local-Qwen rollback entry.
-   Existing deployments keep their configured backends and persisted
-   selection.
+   `#variant`, switchable in the dashboard). Existing deployments keep their
+   persisted selection; any entry whose `type` is not `opencode` is skipped at
+   startup with a warning, so there is no non-OpenCode backend to fall back to.
 3. Select OpenCode in the dashboard or `POST /api/llm/select`. An existing
    persisted backend selection is deliberately respected.
-4. Set `OPENCODE_RESEARCH_ENABLED=true` for native research (no SearXNG MCP URL).
-   Verify both chat routes and one manual research consult before enabling
+4. Set `OPENCODE_RESEARCH_ENABLED=true` for native research (no external search
+   URL). Verify both chat routes and one manual research consult before enabling
    scheduled usage. Use an isolated database, never the live paper books.
 
-Rollback: select the retained backend explicitly. Transport failure never
-automatically switches models/providers or retries a possibly billed request.
-No changes to trading/risk rules, proposal confirmation, or fill authority
-are part of this migration.
+Failure handling: a transport failure never automatically switches models/
+providers or retries a possibly billed request — there is no other backend kind
+and no automatic fallback. No changes to trading/risk rules, proposal
+confirmation, or fill authority are part of this migration.
 
 ## All LLM callers
 
@@ -44,13 +44,13 @@ are part of this migration.
 | Background/manual news D (`newsagent.py`) | Native restricted OpenCode research loop; final output passes through the existing verdict parser and record builder. Tool trace/outage behavior remains app-owned. |
 | Sell shadow CLI (`sellreview.py`) | Same non-streaming wire and generation settings; no separate backend or hidden fallback. |
 | Replay/probe CLI (`optimize.py`) | Same `llm.chat` entry point; selecting OpenCode affects these callers too. These are not invoked as paid migration evaluations. |
-| Backend/model labels and dashboard | `provider/model#variant` identifiers (the variant is the thinking effort); existing persisted selection and rollback remain available. |
+| Backend/model labels and dashboard | `provider/model#variant` identifiers (the variant is the thinking effort); the persisted selection survives restarts. |
 
-Direct SearXNG context fetching (`news.py`) is not an LLM caller and is
-unchanged. Native `llm.chat(tools=...)` is rejected on OpenCode rather than
-silently discarding tool schemas: news research uses its explicit session
-adapter. Existing injected test transports and legacy backend research loops
-remain supported.
+Direct search-engine context fetching in `news.py` and the legacy backend
+research loops were removed on 2026-11-16; research is OpenCode-only. Native
+`llm.chat(tools=...)` is rejected on OpenCode rather than silently discarding
+tool schemas: news research uses its explicit session adapter. Existing
+injected test transports remain supported.
 
 ## Safety and audit boundaries
 
@@ -73,8 +73,9 @@ remain supported.
 
 The user authorized small live local-Qwen and built-in keyless search checks,
 not keyed Exa API evaluations or expensive Mistral calls. Automated tests use
-loopback fixtures only. The runtime excludes search API keys; legacy SearXNG
-defaults can include keyed Exa and are not used by native research.
+loopback fixtures only. The runtime excludes search API keys. (Historical: the
+legacy research path removed on 2026-11-16 could default to keyed Exa; native
+research never uses it.)
 
 ## Official sources consulted
 

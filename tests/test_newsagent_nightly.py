@@ -3,22 +3,23 @@ wiring: ``run_news_scan`` (the scan core extracted from the ``news`` CLI
 command, called by ``monthly.run_monthly_cycle``) and the sellscore's
 shadow handling of D rows.
 
-Zero network: the MCP client and the LLM turn are the fakes from
-tests/test_newsagent.py, injected through run_news_scan's pass-through of
-run_agent's injection points; the DB is in-memory SQLite (the temp-DB
-fixture pattern from test_selllayer.py / test_monthly.py).
+Zero network: the OpenCode research adapter is mocked
+(``newsagent._run_native_research``) and the active backend is pinned to an
+opencode-type one, so no live provider and no external search service is
+involved; the DB is in-memory SQLite (the temp-DB fixture pattern from
+test_selllayer.py / test_monthly.py).
 
 Covered:
   (a) armed happy path: exactly ONE D ledger row — event_type "D", engine
       "monthly", parsed, not fail-safe, ALL fill columns NULL (the flagship
-      shadow property), news_source "searxng-mcp", prompt_version
+      shadow property), news_source "opencode-keyless", prompt_version
       "sellshadow/1-d", temperature 0.6, non-empty trace;
   (b) scan-time dedupe: a rerun for the same night adds no row
       (n_deduped == 1);
   (c) a fail-safe row never silences: a rerun after a fail-safe consults
       again (a new row is appended);
-  (d) knob-off: searxng_mcp_url="" -> status "disabled", zero rows, no
-      exception; no stored sessions -> status "no-sessions";
+  (d) knob-off: OPENCODE_RESEARCH_ENABLED unset -> status "disabled", zero
+      rows, no exception; no stored sessions -> status "no-sessions";
   (e) per-name error isolation: one name's failure is collected
       (n_errors == 1) while the other name still gets its row — nothing
       escapes the scan;
@@ -72,15 +73,16 @@ from app.db import (
     SimAccount,
     SimTrade,
 )
-from tests.test_newsagent import _HOLD, FakeMcp, _tool_call, _turn, transport_turns
 
 AS_OF = "2026-03-06"
 NOW = datetime(2026, 10, 31, 12, 0, 0, tzinfo=UTC)
 
+_HOLD = '{"decision": "HOLD", "citations": [], "rationale": "nothing material"}'
+
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers (the temp-DB pattern from test_selllayer.py/test_monthly.py
-# + the fake patterns from test_newsagent.py)
+# + the mocked native research adapter)
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -116,10 +118,72 @@ async def mem_db(monkeypatch):
     await engine.dispose()
 
 
+def _opencode_backend_dict():
+    return {"name": "oc", "type": "opencode", "url": "http://oc:4096",
+            "model": "provider/model"}
+
+
+def _tool_event(**over):
+    """The adapter's event-trace shape."""
+    entry = {"type": "session.tool.success", "created": 1,
+             "data": {"id": "call_1", "name": "websearch", "executed": True}}
+    entry.update(over)
+    return entry
+
+
+def _native_call(**over):
+    """The adapter's reconciled per-call shape (``_normalize_tool_call``)."""
+    entry = {"id": "call_1", "name": "websearch", "status": "completed",
+             "input": {"query": "ACME news"}, "output": "search result text",
+             "error": None, "executed": True}
+    entry.update(over)
+    return entry
+
+
+def _envelope(text=_HOLD, **over):
+    """The adapter's run envelope: one search, then the verdict."""
+    base = {
+        "text": text,
+        "reasoning": "",
+        "backend": "oc",
+        "model": "provider/model",
+        "trace": [_tool_event()],
+        "turns": 2,
+        "tool_calls": [_native_call()],
+        "usage": {"input_tokens": 10.0, "output_tokens": 5.0},
+        "session_id": "ses_test",
+    }
+    base.update(over)
+    return base
+
+
+def _native_research(verdict_text=_HOLD, *, fail_ticker=None, error=None):
+    """A mocked ``_run_native_research``: one canned native run per call.
+
+    ``fail_ticker`` raises for that name's runs; ``error`` raises for every
+    run (the adapter-outage fail-safe path).
+    """
+    async def fake(backend, messages):
+        if fail_ticker is not None and fail_ticker in str(messages):
+            raise RuntimeError(f"proxy down for {fail_ticker}")
+        if error is not None:
+            raise RuntimeError(error)
+        return _envelope(text=verdict_text)
+    return fake
+
+
 @pytest.fixture
 def armed(monkeypatch):
-    """The D knob ON (an MCP URL is configured)."""
-    monkeypatch.setattr(settings, "searxng_mcp_url", "http://searxng-mcp:8808/mcp")
+    """The D knob ON: OPENCODE_RESEARCH_ENABLED set, an active opencode-type
+    backend, and the native research adapter mocked to a canned HOLD run."""
+    monkeypatch.setattr(settings, "opencode_research_enabled", True)
+
+    async def fake_current_backend():
+        return _opencode_backend_dict()
+
+    monkeypatch.setattr(newsagent.llm_mod, "current_backend",
+                        fake_current_backend)
+    monkeypatch.setattr(newsagent, "_run_native_research", _native_research())
 
 
 async def _seed_book(mem_db, tickers=("AAA",)):
@@ -157,26 +221,6 @@ async def _ledger_rows(mem_db) -> list:
             select(LlmSellDecision).order_by(LlmSellDecision.id))).all()
 
 
-def _hold_transport():
-    """A scripted transport: one search, then the HOLD verdict."""
-    return transport_turns([_turn(calls=[_tool_call()]), _turn(text=_HOLD)])
-
-
-def _transport_raising_for(fail_ticker: str):
-    """A transport that raises for one name's turns and scripts
-    search-then-HOLD for the others."""
-    state = {"n": 0}
-
-    async def _t(messages, tools):
-        if fail_ticker in str(messages):
-            raise RuntimeError(f"proxy down for {fail_ticker}")
-        state["n"] += 1
-        if state["n"] % 2 == 1:
-            return _turn(calls=[_tool_call()])
-        return _turn(text=_HOLD)
-    return _t
-
-
 def _d_row(**over) -> LlmSellDecision:
     base = dict(decided_at=datetime(2026, 3, 6, 23, 1, tzinfo=UTC),
                 session_date=AS_OF, event_type="D", engine="monthly",
@@ -198,9 +242,7 @@ class TestRunNewsScan:
                                                    tmp_path):
         await _seed_book(mem_db)
         out = str(tmp_path / "news-out")
-        res = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                            mcp=FakeMcp(),
-                                            transport=_hold_transport())
+        res = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
         assert res["status"] == "ok"
         assert res["as_of"] == AS_OF
         assert res["n_contexts"] == 1 and res["n_ledger_rows"] == 1
@@ -217,51 +259,43 @@ class TestRunNewsScan:
         assert r.price is None and r.cash_after is None
         assert r.prompt_version == "sellshadow/1-d"
         ctx = json.loads(r.context)
-        assert ctx["news_source"] == "searxng-mcp"
+        assert ctx["news_source"] == "opencode-keyless"
         assert ctx["temperature"] == 0.6
         assert len(ctx["trace"]) == 1               # non-empty trace
         # the artifacts landed (best-effort, but they do land)
         assert (tmp_path / "news-out" / f"news-consult-{AS_OF}.jsonl").exists()
         assert (tmp_path / "news-out" / f"news-run-{AS_OF}.json").exists()
         assert res["log_path"] == str(tmp_path / "news-out"
-                                     / f"news-consult-{AS_OF}.jsonl")
+                                      / f"news-consult-{AS_OF}.jsonl")
         assert res["artifact_path"] == str(tmp_path / "news-out"
-                                           / f"news-run-{AS_OF}.json")
+                                            / f"news-run-{AS_OF}.json")
 
     async def test_as_of_defaults_to_last_session(self, mem_db, armed, tmp_path):
         await _seed_book(mem_db)
-        res = await newsagent.run_news_scan(out_dir=str(tmp_path / "n"),
-                                            mcp=FakeMcp(),
-                                            transport=_hold_transport())
+        res = await newsagent.run_news_scan(out_dir=str(tmp_path / "n"))
         assert res["status"] == "ok" and res["as_of"] == AS_OF
         assert (await _ledger_rows(mem_db))[0].event_id == f"D:AAA:{AS_OF}"
 
     async def test_rerun_same_night_dedupes(self, mem_db, armed, tmp_path):
         await _seed_book(mem_db)
         out = str(tmp_path / "news-out")
-        res1 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                             mcp=FakeMcp(),
-                                             transport=_hold_transport())
+        res1 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
         assert res1["n_ledger_rows"] == 1
-        res2 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                             mcp=FakeMcp(),
-                                             transport=_hold_transport())
+        res2 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
         assert res2["status"] == "ok"
         assert res2["n_ledger_rows"] == 0 and res2["n_deduped"] == 1
         assert len(await _ledger_rows(mem_db)) == 1   # append-only: no new row
 
     async def test_fail_safe_row_does_not_silence(self, mem_db, armed, tmp_path):
-        """A fail-safe consult for tonight (MCP down) must NOT dedupe: the
-        rerun consults again and appends a new row."""
+        """A fail-safe consult for tonight (research adapter down) must NOT
+        dedupe: the rerun consults again and appends a new row."""
         await _seed_book(mem_db)
         async with mem_db() as s:
-            s.add(_d_row(parsed=False, fail_safe=True, fail_reason="mcp failure",
+            s.add(_d_row(parsed=False, fail_safe=True, fail_reason="adapter failure",
                          rationale="fail-safe"))
             await s.commit()
         res = await newsagent.run_news_scan(as_of=AS_OF,
-                                            out_dir=str(tmp_path / "news-out"),
-                                            mcp=FakeMcp(),
-                                            transport=_hold_transport())
+                                            out_dir=str(tmp_path / "news-out"))
         assert res["n_deduped"] == 0 and res["n_ledger_rows"] == 1
         rows = await _ledger_rows(mem_db)
         assert len(rows) == 2                       # append-only: re-consulted
@@ -269,12 +303,10 @@ class TestRunNewsScan:
 
     async def test_knob_off_disabled_zero_rows(self, mem_db, monkeypatch,
                                                tmp_path):
-        monkeypatch.setattr(settings, "searxng_mcp_url", "")
+        monkeypatch.setattr(settings, "opencode_research_enabled", False)
         await _seed_book(mem_db)
         res = await newsagent.run_news_scan(as_of=AS_OF,
-                                            out_dir=str(tmp_path / "n"),
-                                            mcp=FakeMcp(),
-                                            transport=_hold_transport())
+                                            out_dir=str(tmp_path / "n"))
         assert res["status"] == "disabled"
         assert res["n_ledger_rows"] == 0 and res["n_contexts"] == 0
         assert res["n_errors"] == 0                 # no exception escaped
@@ -290,10 +322,10 @@ class TestRunNewsScan:
         """Two names; one name's pipeline fails — the other still gets its
         row, the failure is collected (n_errors == 1), nothing escapes.
 
-        The transport raises for BBB (run_agent fail-safes it internally —
-        it never raises by contract), and the scan-level seam (the ledger
-        write) raises for BBB too, which is what the scan's per-name
-        try/except collects."""
+        The research adapter raises for BBB (run_agent fail-safes it
+        internally — it never raises by contract), and the scan-level seam
+        (the ledger write) raises for BBB too, which is what the scan's
+        per-name try/except collects."""
         await _seed_book(mem_db, tickers=("AAA", "BBB"))
         out = str(tmp_path / "news-out")
         real_record = newsagent._record_ledger_row
@@ -304,9 +336,9 @@ class TestRunNewsScan:
             return await real_record(rec=rec, **kwargs)
 
         monkeypatch.setattr(newsagent, "_record_ledger_row", flaky_record)
-        res = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                            mcp=FakeMcp(),
-                                            transport=_transport_raising_for("BBB"))
+        monkeypatch.setattr(newsagent, "_run_native_research",
+                            _native_research(fail_ticker="BBB"))
+        res = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
         assert res["status"] == "ok"                # nothing escaped
         assert res["n_errors"] == 1 and res["n_ledger_rows"] == 1
         assert res["errors"][0]["ticker"] == "BBB"
@@ -436,7 +468,7 @@ class TestNightlyWiring:
         assert order == ["C", "D", "rebalance"]    # declared order C-then-D
 
     async def test_raising_d_does_not_break_the_cycle(self, mem_db, monkeypatch,
-                                                      tmp_path):
+                                                       tmp_path):
         async def boom_d():
             raise RuntimeError("news scan exploded")
         order = self._patch_cycle(monkeypatch, tmp_path, boom_d)
@@ -468,7 +500,7 @@ class TestNightlyWiring:
                                                           monkeypatch,
                                                           tmp_path):
         """SIM_NEWS_SCAN_WEEKDAY=0 (Monday): a Friday night skips the D scan
-        entirely (zero consults, zero Exa spend) and the cycle continues —
+        entirely (zero consults, zero spend) and the cycle continues —
         the rebuild still runs."""
         async def ok_d():
             return {"status": "ok", "as_of": AS_OF, "n_contexts": 1,
@@ -482,8 +514,8 @@ class TestNightlyWiring:
         assert order == ["C", "rebalance"]          # D skipped, no fail
 
     async def test_d_weekday_gate_runs_on_matching_night(self, mem_db,
-                                                         monkeypatch,
-                                                         tmp_path):
+                                                          monkeypatch,
+                                                          tmp_path):
         """SIM_NEWS_SCAN_WEEKDAY=0: the Monday night runs the scan normally."""
         async def ok_d():
             return {"status": "ok", "as_of": AS_OF, "n_contexts": 1,
@@ -531,8 +563,8 @@ class TestNightlyWiring:
         assert order == ["C", "D", "rebalance"]
 
     async def test_d_weekday_gate_invalid_value_fails_open(self, mem_db,
-                                                           monkeypatch,
-                                                           tmp_path):
+                                                            monkeypatch,
+                                                            tmp_path):
         """An out-of-range value (7 is not a weekday) fails OPEN: the scan
         runs nightly — the knob-off convention (a broken knob must never
         silently kill the step)."""
@@ -558,26 +590,11 @@ _EXIT_URL = ('{"decision": "EXIT", "citations": [{"title": "AAA fraud probe", '
              '"rationale": "fraud accusation verified"}')
 
 
-def _cyclic_transport(verdict_text):
-    """A scripted transport that cycles search -> verdict -> search -> ...
-    so EVERY agent run gets its own two turns (repeated CLI invocations in
-    one test share the counter)."""
-    state = {"n": 0}
-
-    async def _t(messages, tools):
-        state["n"] += 1
-        if state["n"] % 2 == 1:
-            return _turn(calls=[_tool_call()])
-        return _turn(text=verdict_text)
-    return _t
-
-
 class TestManualConsult:
     async def test_happy_path_records_m_row(self, mem_db, armed, tmp_path):
         await _seed_book(mem_db)
         res = await newsagent.run_manual_consult(
-            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"),
-            mcp=FakeMcp(), transport=_hold_transport())
+            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"))
         assert res["ok"] is True
         rec = res["record"]
         assert rec["event_id"] == f"D:AAA:{AS_OF}:m"
@@ -594,7 +611,7 @@ class TestManualConsult:
         assert r.price is None and r.cash_after is None
         ctx = json.loads(r.context)
         assert ctx["position"]["ticker"] == "AAA"
-        assert ctx["news_source"] == "searxng-mcp"
+        assert ctx["news_source"] == "opencode-keyless"
         assert len(ctx["trace"]) == 1
         # the best-effort artifact landed
         assert (tmp_path / "n" / f"news-consult-{AS_OF}.jsonl").exists()
@@ -602,8 +619,7 @@ class TestManualConsult:
     async def test_as_of_defaults_to_last_session(self, mem_db, armed, tmp_path):
         await _seed_book(mem_db)
         res = await newsagent.run_manual_consult(
-            "AAA", out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=_hold_transport())
+            "AAA", out_dir=str(tmp_path / "n"))
         assert res["ok"] is True
         assert res["record"]["event_id"] == f"D:AAA:{AS_OF}:m"
 
@@ -613,11 +629,9 @@ class TestManualConsult:
         await _seed_book(mem_db)
         out = str(tmp_path / "n")
         r1 = await newsagent.run_manual_consult(
-            "AAA", as_of=AS_OF, out_dir=out, mcp=FakeMcp(),
-            transport=_hold_transport())
+            "AAA", as_of=AS_OF, out_dir=out)
         r2 = await newsagent.run_manual_consult(
-            "AAA", as_of=AS_OF, out_dir=out, mcp=FakeMcp(),
-            transport=_hold_transport())
+            "AAA", as_of=AS_OF, out_dir=out)
         assert r1["ok"] is True and r2["ok"] is True
         rows = await _ledger_rows(mem_db)
         assert len(rows) == 2                       # append-only: both stand
@@ -626,22 +640,20 @@ class TestManualConsult:
     async def test_unknown_ticker_is_honest_error(self, mem_db, armed, tmp_path):
         await _seed_book(mem_db)
         res = await newsagent.run_manual_consult(
-            "ZZZ", as_of=AS_OF, out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=_hold_transport())
+            "ZZZ", as_of=AS_OF, out_dir=str(tmp_path / "n"))
         assert res["ok"] is False and "record" not in res
         assert "not held in either paper book" in res["reason"] and "ZZZ" in res["reason"]
         assert await _ledger_rows(mem_db) == []    # zero DB writes
 
     async def test_knob_off_is_disabled_not_broken(self, mem_db, monkeypatch,
                                                     tmp_path):
-        monkeypatch.setattr(settings, "searxng_mcp_url", "")
+        monkeypatch.setattr(settings, "opencode_research_enabled", False)
         await _seed_book(mem_db)
         res = await newsagent.run_manual_consult(
-            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=_hold_transport())
+            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"))
         assert res["ok"] is False
         assert res["reason"] == \
-            "the D step is disabled — SEARXNG_MCP_URL is not set"
+            "the D step is disabled — OPENCODE_RESEARCH_ENABLED is not set"
         assert await _ledger_rows(mem_db) == []    # zero DB writes, no error
 
     async def test_never_raises_on_recorder_failure(self, mem_db, armed,
@@ -653,23 +665,20 @@ class TestManualConsult:
 
         monkeypatch.setattr(newsagent, "_record_ledger_row", boom)
         res = await newsagent.run_manual_consult(
-            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=_hold_transport())
+            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"))
         assert res["ok"] is False                   # collected, not raised
         assert "ledger write boom" in res["reason"]
 
     async def test_fail_safe_record_is_a_valid_result(self, mem_db, armed,
-                                                      tmp_path):
-        """An agent failure (transport down) is a fail-safe RECORD, not an
+                                                       tmp_path, monkeypatch):
+        """An adapter failure (research down) is a fail-safe RECORD, not an
         error: ok:True with the fail-safe record, and the row is appended."""
         await _seed_book(mem_db)
-
-        async def boom(messages, tools):
-            raise RuntimeError("proxy down")
+        monkeypatch.setattr(newsagent, "_run_native_research",
+                            _native_research(error="proxy down"))
 
         res = await newsagent.run_manual_consult(
-            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=boom)
+            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"))
         assert res["ok"] is True
         assert res["record"]["fail_safe"] is True
         assert res["record"]["decision"] == "HOLD"
@@ -687,23 +696,15 @@ class TestFreshScanAndCli:
         dedupe are unchanged."""
         await _seed_book(mem_db)
         out = str(tmp_path / "n")
-        r1 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out, fresh=True,
-                                           mcp=FakeMcp(),
-                                           transport=_hold_transport())
-        r2 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out, fresh=True,
-                                           mcp=FakeMcp(),
-                                           transport=_hold_transport())
+        r1 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out, fresh=True)
+        r2 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out, fresh=True)
         assert r1["n_ledger_rows"] == 1 and r2["n_ledger_rows"] == 1
         assert r1["n_deduped"] == 0 and r2["n_deduped"] == 0
         rows = await _ledger_rows(mem_db)
         assert [r.event_id for r in rows] == [f"D:AAA:{AS_OF}:m"] * 2
         # the nightly 3-part path is unchanged: consults, then dedupes
-        r3 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                           mcp=FakeMcp(),
-                                           transport=_hold_transport())
-        r4 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                           mcp=FakeMcp(),
-                                           transport=_hold_transport())
+        r3 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
+        r4 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
         assert r3["n_ledger_rows"] == 1 and r4["n_deduped"] == 1
         assert r4["n_ledger_rows"] == 0
         rows = await _ledger_rows(mem_db)
@@ -716,9 +717,8 @@ class TestFreshScanAndCli:
         and the printed output carries the decision, the rationale and each
         citation (title + URL) after the summary line."""
         await _seed_book(mem_db)
-        monkeypatch.setattr(newsagent, "McpClient", lambda url: FakeMcp())
-        monkeypatch.setattr(newsagent, "_default_transport",
-                            _cyclic_transport(_EXIT_URL))
+        monkeypatch.setattr(newsagent, "_run_native_research",
+                            _native_research(verdict_text=_EXIT_URL))
         base = ["news", "--no-dry-run", "--fresh", "--as-of", AS_OF,
                 "--out", str(tmp_path / "n")]
         assert await newsagent._cmd_news(
@@ -742,9 +742,8 @@ class TestFreshScanAndCli:
     async def test_cli_without_fresh_keeps_nightly_3_part(
             self, mem_db, armed, monkeypatch, tmp_path, capsys):
         await _seed_book(mem_db)
-        monkeypatch.setattr(newsagent, "McpClient", lambda url: FakeMcp())
-        monkeypatch.setattr(newsagent, "_default_transport",
-                            _cyclic_transport(_HOLD))
+        monkeypatch.setattr(newsagent, "_run_native_research",
+                            _native_research(verdict_text=_HOLD))
         base = ["news", "--no-dry-run", "--as-of", AS_OF,
                 "--out", str(tmp_path / "n")]
         assert await newsagent._cmd_news(
@@ -828,9 +827,7 @@ class TestUnionScan:
             self, mem_db, armed, tmp_path):
         await _seed_books(mem_db, monthly=("AAA",), daily=("AAA", "BBB"))
         out = str(tmp_path / "n")
-        res = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                            mcp=FakeMcp(),
-                                            transport=_cyclic_transport(_HOLD))
+        res = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
         assert res["status"] == "ok"
         assert res["n_contexts"] == 2              # the UNION's size
         assert res["n_ledger_rows"] == 2 and res["n_errors"] == 0
@@ -845,9 +842,7 @@ class TestUnionScan:
         ctx = json.loads(aaa_rows[0].context)
         assert ctx["position"]["books"] == ["daily_core", "monthly"]
         # a rerun dedupes name-level over the whole union
-        res2 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out,
-                                             mcp=FakeMcp(),
-                                             transport=_cyclic_transport(_HOLD))
+        res2 = await newsagent.run_news_scan(as_of=AS_OF, out_dir=out)
         assert res2["n_deduped"] == 2 and res2["n_ledger_rows"] == 0
         assert len(await _ledger_rows(mem_db)) == 2
 
@@ -857,8 +852,7 @@ class TestUnionManualConsult:
                                                          tmp_path):
         await _seed_books(mem_db, monthly=("AAA",), daily=("AAA", "BBB"))
         res = await newsagent.run_manual_consult(
-            "BBB", as_of=AS_OF, out_dir=str(tmp_path / "n"),
-            mcp=FakeMcp(), transport=_hold_transport())
+            "BBB", as_of=AS_OF, out_dir=str(tmp_path / "n"))
         assert res["ok"] is True
         assert res["record"]["event_id"] == f"D:BBB:{AS_OF}:m"
         rows = await _ledger_rows(mem_db)
@@ -872,8 +866,7 @@ class TestUnionManualConsult:
             self, mem_db, armed, tmp_path):
         await _seed_books(mem_db, monthly=("AAA",), daily=("AAA", "BBB"))
         res = await newsagent.run_manual_consult(
-            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"),
-            mcp=FakeMcp(), transport=_hold_transport())
+            "AAA", as_of=AS_OF, out_dir=str(tmp_path / "n"))
         assert res["ok"] is True
         assert res["record"]["event_id"] == f"D:AAA:{AS_OF}:m"
         rows = await _ledger_rows(mem_db)
@@ -891,8 +884,7 @@ class TestScanProgress:
         await _seed_books(mem_db, monthly=("AAA",), daily=("BBB",))
         events = []
         res = await newsagent.run_news_scan(
-            as_of=AS_OF, out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=_cyclic_transport(_HOLD),
+            as_of=AS_OF, out_dir=str(tmp_path / "n"),
             on_progress=lambda p: events.append(dict(p)))
         assert res["status"] == "ok" and res["n_ledger_rows"] == 2
         assert [e["ticker"] for e in events] == ["AAA", "BBB"]
@@ -911,8 +903,7 @@ class TestScanProgress:
             raise RuntimeError("progress boom")
 
         res = await newsagent.run_news_scan(
-            as_of=AS_OF, out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=_cyclic_transport(_HOLD), on_progress=boom)
+            as_of=AS_OF, out_dir=str(tmp_path / "n"), on_progress=boom)
         assert res["status"] == "ok" and res["n_ledger_rows"] == 2
         assert res["n_errors"] == 0
         assert len(await _ledger_rows(mem_db)) == 2
@@ -922,11 +913,9 @@ class TestScanProgress:
         await _seed_books(mem_db, monthly=("AAA",), daily=("BBB",))
         # fresh=True for both: no scan-time dedupe, so both runs consult
         r1 = await newsagent.run_news_scan(
-            as_of=AS_OF, out_dir=str(tmp_path / "a"), mcp=FakeMcp(),
-            transport=_cyclic_transport(_HOLD), fresh=True)
+            as_of=AS_OF, out_dir=str(tmp_path / "a"), fresh=True)
         r2 = await newsagent.run_news_scan(
-            as_of=AS_OF, out_dir=str(tmp_path / "b"), mcp=FakeMcp(),
-            transport=_cyclic_transport(_HOLD), fresh=True,
+            as_of=AS_OF, out_dir=str(tmp_path / "b"), fresh=True,
             on_progress=lambda p: None)
         for key in ("status", "as_of", "n_contexts", "n_ledger_rows",
                     "n_deduped", "n_errors", "errors", "contexts"):
@@ -949,8 +938,7 @@ class TestScanProgress:
         monkeypatch.setattr(newsagent, "_record_ledger_row", flaky)
         events = []
         res = await newsagent.run_news_scan(
-            as_of=AS_OF, out_dir=str(tmp_path / "n"), mcp=FakeMcp(),
-            transport=_cyclic_transport(_HOLD),
+            as_of=AS_OF, out_dir=str(tmp_path / "n"),
             on_progress=lambda p: events.append(dict(p)))
         assert res["status"] == "ok" and res["n_errors"] == 1
         err_ev = next(e for e in events if e["ticker"] == "BBB")

@@ -24,8 +24,8 @@ TWELVE_DATA_API_KEY_FILE=/run/secrets/twelvedata.key
 **Keeping the key out of the repo.** The key is read from
 `TWELVE_DATA_API_KEY_FILE` when `TWELVE_DATA_API_KEY` is empty. The provided
 `docker-compose.yml` mounts `/opt/secrets/twelvedata.key` (chmod `600`) read-only
-into the container, exactly like the LiteLLM key, so the secret never lives in
-`.env` or in git:
+into the container, following the same `*_FILE` secret convention as the
+OpenCode runtime password, so the secret never lives in `.env` or in git:
 
 ```bash
 printf '%s\n' 'your_key' > /opt/secrets/twelvedata.key && chmod 600 /opt/secrets/twelvedata.key
@@ -191,34 +191,39 @@ docker compose exec trade-sentinel /app/.venv/bin/python -m app.optimize llm-ben
 
 ## LLM backends (model switching)
 
-**OpenCode V2 primary integration:** use `type: "opencode"` with the dedicated,
-restricted runtime described in [the migration guide](docs/opencode-v2-migration.md).
-It is the shipped default for new setups (`sentinel-local/deepseek-v4.1-flash-mistral#low`;
-the `#variant` is the thinking effort, switchable in the dashboard). It serves
-streaming chats and native news research; retain an `openai`/`ollama`
-entry for explicit rollback. Never use the developer OpenCode service.
+**OpenCode V2 is the only backend kind.** Use `type: "opencode"` with the
+dedicated, restricted runtime described in
+[the migration guide](docs/opencode-v2-migration.md). It is the shipped default
+for new setups (`sentinel-local/deepseek-v4.1-flash-mistral#low`; the `#variant`
+is the thinking effort, switchable in the dashboard). It serves streaming chats
+and native news research. Never use the developer OpenCode service.
 Chat and research both offer the runtime's built-in keyless websearch
 (random Exa/Tavily/TinyFish) and webfetch on every turn — read-only, the model
-decides when to search; no SearXNG MCP is required. Scheduled native research
-additionally needs `OPENCODE_RESEARCH_ENABLED=true`; legacy backends keep
-their MCP configuration. Activation is opt-in; this branch does not change a
-running deployment.
+decides when to search. Scheduled native research additionally needs
+`OPENCODE_RESEARCH_ENABLED=true`. Activation is opt-in; this branch does not
+change a running deployment.
 
-The dashboard's AI chat, the sim bot's LLM reasoning, and the LLM benchmark all talk to whichever backend is active. You can switch models at runtime from the **dropdown in the top-right of the dashboard** — no restart needed, and the choice persists in the `/data` volume.
+The dashboard's AI chat, the sim bot's LLM reasoning, and the LLM benchmark all
+talk to whichever backend is active. You can switch models at runtime from the
+**dropdown in the top-right of the dashboard** — no restart needed, and the
+choice persists in the `/data` volume.
 
 ```dotenv
 # JSON list of backends (single line — dotenv can't parse multi-line values):
-LLM_BACKENDS=[{"name":"llama-server","type":"openai","url":"http://your-server-ip:4000","model":"qwen3.8-27b"},{"name":"ollama","type":"ollama","url":"http://host.docker.internal:11434","model":"qwen3:32b"}]
+LLM_BACKENDS=[{"name":"OpenCode V2","type":"opencode","url":"http://trade-opencode:4096","model":"sentinel-local/deepseek-v4.1-flash-mistral#low","api_key_file":"/run/secrets/trade-opencode-password"}]
 ```
 
-Always point `type: "openai"` backends at the **LiteLLM proxy** (port `:4000` here), never at a direct llama-server port: the proxy cold-starts the on-demand GPU model containers, so a direct URL only answers while its container happens to be up — the rest of the time every dashboard open logs `Model discovery failed` and any consult would fail.
-
-- `type: "openai"` — OpenAI-compatible `/v1/chat/completions`; works with llama.cpp **llama-server**, vLLM, LiteLLM, etc.
 - `type: "opencode"` — restricted V2 session/events API; model IDs are
-  `provider/model#variant`, and authentication uses a dedicated runtime password.
-- `type: "ollama"` — Ollama's native `/api/chat`.
-- The dropdown lists every model each backend reports; selecting one switches backend + model on the spot.
-- Without `LLM_BACKENDS`, the legacy `OLLAMA_URL` / `OLLAMA_MODEL` pair is used as a single backend.
+  `provider/model#variant`, and `api_key` / `api_key_file` is the runtime's
+  dedicated password, never a provider key.
+- Entries with any other `type` — or no `type` at all — are skipped at startup
+  with a warning. There is no other backend kind and no automatic fallback.
+- The dropdown lists every model the runtime reports; selecting one switches
+  model on the spot.
+- `LLM_TIMEOUT_SECONDS` (default `1200`) is the generic per-call read bound the
+  adapter uses when a request sets no explicit timeout.
+- Without `LLM_BACKENDS` there are no backends: the dashboard shows none, and
+  chat/research fail with `No LLM backend configured`.
 
 ## Timezone convention
 

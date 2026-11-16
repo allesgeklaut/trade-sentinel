@@ -5,8 +5,8 @@ DATABASE_URL_DEV via the process env. This file adds the SETTINGS
 hermeticity fixture: pydantic-settings reads ``.env`` from the CWD, so a
 host-side pytest run otherwise inherits the operator's ambient deployment
 values from the gitignored .env on this machine (SIM_DAILY_CORE_MOM_VARIANT=
-residual, LLM_BACKENDS=[...], LLM_REASONING_EFFORT=low, SEARXNG_URL=...,
-SEARXNG_MCP_URL=..., TWELVE_DATA_API_KEY=...). Those leaks DO change test
+residual, LLM_BACKENDS=[...], LLM_REASONING_EFFORT=low,
+TWELVE_DATA_API_KEY=...). Those leaks DO change test
 outcomes — most visibly the mom variant: the monthly/daily-core engines
 resolve it through ``settings`` (``daily_core.current_variant()`` falls back
 to the settings value when no state file exists, and /data does not exist
@@ -47,14 +47,6 @@ _SETTINGS_RESET_FIELDS = (
     # wire payload on thinking-budget backends, so payload-shape assertions
     # would otherwise depend on the host's value.
     "llm_reasoning_effort",
-    # Ambient .env: "http://searxng:8080" (code default ""). Empty disables
-    # the news search; the ambient URL only resolves on the docker network,
-    # so an unpatched call would depend on the host network.
-    "searxng_url",
-    # Ambient .env: "http://searxng-mcp:8808/mcp" (code default ""). Same
-    # leak class for the type-D news agent's MCP enable check
-    # (app/newsagent.py); tests set their own value when they exercise it.
-    "searxng_mcp_url",
     "opencode_research_enabled",
     # Ambient .env: a real secret key (code default ""). Under
     # MARKET_DATA_PROVIDER=auto a set key silently selects twelvedata in

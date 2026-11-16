@@ -1908,7 +1908,7 @@
                 <summary>Scope &amp; safety</summary>
                 <div class="toolbar-scope">Scope: ONE name per consult — the picker offers the UNION of both paper
                     books' positions (M = monthly, DC = daily-core; a name held in both is consulted once). Each
-                    consult runs ONE real agent run (real LLM + live searxng news search/read calls, ~1 minute at
+                    consult runs ONE real agent run (real LLM calls plus live keyless web research via the OpenCode runtime, ~1 minute at
                     the deployed low effort) and is recorded as a verdict (event <b>D:{ticker}:{as_of}:m</b>)
                     in the LLM sell ledger. With D execution enabled, EXIT verdicts can sell the consulted
                     paper positions on a later nightly cycle at an executable session open. The consult itself
@@ -2622,7 +2622,7 @@
         function renderChat() {
             const thread = document.getElementById('ai-thread');
             if (chatState.messages.length === 0) {
-                thread.innerHTML = '<div class="ai-empty">Select a symbol, then ask Ollama for a read-only explanation.</div>';
+                thread.innerHTML = '<div class="ai-empty">Select a symbol, then ask the assistant for a read-only explanation.</div>';
                 return;
             }
             // Only auto-scroll if the user is already near the bottom; otherwise
@@ -6494,7 +6494,7 @@
                 return;
             }
             if (!confirm('Run ONE real material-news consult for ' + ticker + '?\n\n'
-                + 'This fires ONE real agent run — real LLM calls plus live searxng news search/read calls — '
+                + 'This fires ONE real agent run — real LLM calls plus live keyless web research via the OpenCode runtime — '
                 + 'and typically takes about a minute. With D execution enabled, an EXIT can sell the consulted '
                 + 'paper positions on a later nightly cycle. Savings is never affected.')) return;
             btn.disabled = true;
@@ -6588,8 +6588,8 @@
                 return;
             }
             if (!confirm('Run the material-news scan for ALL ' + n + ' name(s) across both paper books (monthly + daily-core)?\n\n'
-                + 'Each of the ' + n + ' names gets ONE real agent consult — real LLM calls plus live searxng '
-                + 'news search/read calls — about 1 minute per name, so expect roughly ' + n + ' minutes in total '
+                + 'Each of the ' + n + ' names gets ONE real agent consult — real LLM calls plus live keyless '
+                + 'web research via the OpenCode runtime — about 1 minute per name, so expect roughly ' + n + ' minutes in total '
                 + '(a 7-20 name book runs ~7-20 minutes). The scan runs in the BACKGROUND; this page polls its progress.\n\n'
                 + 'Enabled EXIT verdicts can sell paper positions on a later nightly cycle; Savings is never affected. '
                 + 'Every run consults again — '

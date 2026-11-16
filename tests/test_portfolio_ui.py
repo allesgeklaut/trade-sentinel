@@ -181,6 +181,20 @@ FIXTURE = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 #     buildSavingsSeries math is covered by test_build_savings_series
 #     (hand-computed cases, including the zero/negative-contribution omission
 #     and the mirror's own-basis rule).
+#   - 2026-11-16 (OpenCode-only LLM wire): the two confirm() strings inside the
+#     pinned news-consult block were reworded from "live searxng news
+#     search/read calls" to "live keyless web research via the OpenCode
+#     runtime" (the searxng settings were removed; the runtime owns keyless
+#     web research). The block digest was re-pinned: sha256
+#     b2069893aebc1db817e3f14dddfb7ba42c8bfea4e8d0782cb9d7e4d839a248c4 (was
+#     5b4db3c641617c9e4f1365802659a6138b9a63965ee862eb7e79879debfe08b1).
+#     Intactness evidence: `git diff static/index.html` shows ONLY those two
+#     strings changed inside the block (lines 6442-6645); the mddOf sha256
+#     237c6ebde46f9af4c6078aec5511afa57805396a78dbcf462d2ba94c9e0641dd and the
+#     savings_block_all_functions_and_math sha256
+#     6438c993c37b72081c87e3b53880346dfab2672e66c36b8f76d704a4f983dd7a are
+#     UNCHANGED (byte-identical, recomputed after the edit); `node --check`
+#     passes on both extracted inline scripts of static/index.html.
 # ---------------------------------------------------------------------------
 
 RESULT_PREFIX = "__PORTFOLIO_UI_RESULT__"

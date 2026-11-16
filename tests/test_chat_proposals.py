@@ -1,7 +1,7 @@
 """Offline tests for the Phase 3 chat proposal/confirm split (slice 3D) and
 the live run-config endpoint (slice 3F).
 
-The LLM is ALWAYS stubbed (fake ``httpx.AsyncClient`` / monkeypatched
+The LLM is ALWAYS stubbed (fake ``opencode_backend.chat`` / monkeypatched
 ``chat_stream`` — never a network call), the DB is in-memory SQLite, never
 the production DB.
 
@@ -192,38 +192,30 @@ async def client(mem_db):
 
 @pytest.fixture
 def llm_backend(monkeypatch, tmp_path):
-    """Configure a fake backend so the LLM paths reach the stubbed HTTP client."""
+    """Configure a fake OpenCode backend so the LLM paths reach the stubbed
+    adapter."""
     monkeypatch.setattr(sim.llm_mod.settings, "llm_backends", json.dumps([
-        {"name": "test", "type": "ollama", "url": "http://test:11434", "model": "m1"},
+        {"name": "test", "type": "opencode", "url": "http://test:4096",
+         "model": "sentinel-local/fixture-model#low", "api_key": "test-password"},
     ]))
     monkeypatch.setattr(sim.llm_mod, "_DEFAULT_STATE_FILE", tmp_path / "llm_state.json")
 
 
 def _stub_llm(monkeypatch, *contents: str) -> None:
-    """Stub ``llm_mod.chat`` by faking ``httpx.AsyncClient`` (no network)."""
+    """Stub ``llm_mod.chat`` at the OpenCode adapter boundary (no network).
+
+    Responses are served in order; the last one repeats for any surplus call.
+    """
+    from app import opencode_backend
+
     queue = list(contents)
 
-    class FakeResponse:
-        status_code = 200
+    async def fake_chat(backend, messages, **kwargs):
+        text = queue[0] if len(queue) == 1 else queue.pop(0)
+        return {"text": text, "backend": backend["name"],
+                "model": backend["model"], "reasoning": "", "tool_calls": []}
 
-        def json(self):
-            text = queue[0] if len(queue) == 1 else queue.pop(0)
-            return {"message": {"content": text}}
-
-    class FakeClient:
-        def __init__(self, *a, **k):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def post(self, *a, **k):
-            return FakeResponse()
-
-    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(opencode_backend, "chat", fake_chat)
 
 
 def _mock_context(monkeypatch) -> None:

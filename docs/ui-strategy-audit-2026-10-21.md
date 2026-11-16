@@ -1,5 +1,7 @@
 # UI and financial-strategy audit
 
+> **Note 2026-11-16:** The SearXNG MCP research path and the non-OpenCode LLM backends described here were removed; the app is OpenCode-only. This document is kept as a historical design record.
+
 Date: 2026-10-21. Reviewed checkout: `ba37afa`.
 
 Status addendum (2026-10-21): Phase 1 corrections are **code-complete and

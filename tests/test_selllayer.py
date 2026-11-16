@@ -102,12 +102,12 @@ async def mem_db(monkeypatch):
 
 @pytest.fixture
 def llm_backend(monkeypatch, tmp_path):
-    """Configure a fake LLM backend so ``llm.current_backend()`` is non-empty
-    (the no-backend short-circuit must NOT fire); no HTTP is ever made — the
-    tests inject the transport."""
+    """Configure a fake OpenCode backend so ``llm.current_backend()`` is
+    non-empty (the no-backend short-circuit must NOT fire); no HTTP is ever
+    made — the tests inject the transport."""
     from app import llm as llm_mod
     monkeypatch.setattr(settings, "llm_backends", json.dumps([
-        {"name": "test", "type": "ollama", "url": "http://test:11434", "model": "m1"},
+        {"name": "test", "type": "opencode", "url": "http://test:4096", "model": "m1"},
     ]))
     monkeypatch.setattr(llm_mod, "_DEFAULT_STATE_FILE", tmp_path / "llm_state.json")
 
@@ -117,7 +117,6 @@ def no_backend(monkeypatch, tmp_path):
     """No LLM backend configured at all."""
     from app import llm as llm_mod
     monkeypatch.setattr(settings, "llm_backends", "")
-    monkeypatch.setattr(settings, "ollama_model", "")
     monkeypatch.setattr(llm_mod, "_DEFAULT_STATE_FILE", tmp_path / "none.json")
 
 
