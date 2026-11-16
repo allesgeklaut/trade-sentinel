@@ -26,9 +26,11 @@ def test_only_explicit_local_model_and_keyless_random_search():
         "none", "low", "high", "xhigh", "max"]
     assert [v["id"] for v in models["qwen3.8-27b"]["variants"]] == [
         "low", "medium", "high", "xhigh"]
-    assert [v["id"] for v in models["bolt"]["variants"]] == ["none"]
-    assert models["bolt"]["variants"][0]["body"] == {
+    assert [v["id"] for v in models["bolt"]["variants"]] == ["think", "none"]
+    assert models["bolt"]["variants"][1]["body"] == {
         "chat_template_kwargs": {"enable_thinking": False}}
+    assert models["bolt"]["variants"][0]["body"] == {
+        "chat_template_kwargs": {"enable_thinking": True}}
     assert "mcp" not in config
     assert config["websearch"] == {"provider": "random"}
     assert {p["resource"] for p in config["policies"]

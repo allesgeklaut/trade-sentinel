@@ -70,12 +70,15 @@ Use full discovered `provider/model#variant` IDs. **Thinking effort is the
 model variant** — selected in the dashboard's model dropdown, persisted per
 backend, and applied natively by the runtime's variant settings:
 `#none/#low/#high/#xhigh/#max` for DeepSeek Flash (the Mistral route rejects
-`medium`), `#low/#medium/#high/#xhigh` for local Qwen, `#none` for bolt.
+`medium` — re-verified by a 1-token probe), `#low/#medium/#high/#xhigh` for
+local Qwen, `#think` (native reasoning on) / `#none` (off) for bolt.
 The adapter requires an explicit variant; no separate effort override rides
 the wire when a variant is selected (the global `LLM_REASONING_EFFORT`
 applies only to variant-less models). The shipped new-setup default is
 OpenCode + `sentinel-local/deepseek-v4.1-flash-mistral#low`; existing
-persisted selections are preserved.
+persisted selections are preserved. An `openai`/`ollama` rollback backend
+accepts an optional `allowed_models` list that restricts its dashboard
+dropdown to the listed ids.
 The container has no published port, but needs outbound HTTPS for keyless
 search and public article reads. Connect the approved LiteLLM proxy on the same
 private network or provide a reachable proxy URL. Restrict the proxy key to the

@@ -44,9 +44,15 @@ def configuration():
         "qwen3.8-27b": _effort_variants(["low", "medium", "high", "xhigh"]),
         "qwen3.8-27b-abliterated": _effort_variants(
             ["low", "medium", "high", "xhigh"]),
-        # A thinking model: only the explicit off-switch variant is offered.
-        "bolt": [{"id": "none", "body": {
-            "chat_template_kwargs": {"enable_thinking": False}}}],
+        # A thinking model: explicit on/off variants — #think keeps its native
+        # reasoning (the server default), #none disables it via the chat
+        # template for fast tool-heavy chat turns.
+        "bolt": [
+            {"id": "think", "body": {
+                "chat_template_kwargs": {"enable_thinking": True}}},
+            {"id": "none", "body": {
+                "chat_template_kwargs": {"enable_thinking": False}}},
+        ],
     }
     config = {
         "$schema": "https://opencode.ai/config.json",

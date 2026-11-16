@@ -134,6 +134,13 @@ def _configured_backends() -> list[dict[str, Any]]:
             entry["api_key_file"] = str(b.get("api_key_file") or "").strip()
         if isinstance(b.get("reasoning_effort"), str):
             entry["reasoning_effort"] = b["reasoning_effort"].strip().lower()
+        # Optional discovery allowlist: when set, only these model ids are
+        # listed/selectable for this backend (keeps a proxy-facing rollback
+        # from offering every alias the proxy serves, including paid ones).
+        allowed = b.get("allowed_models")
+        entry["allowed_models"] = (
+            sorted({str(m).strip() for m in allowed if str(m).strip()})
+            if isinstance(allowed, list) else [])
         out.append(entry)
     return out
 
@@ -203,6 +210,8 @@ async def _fetch_models(b: dict[str, Any]) -> list[str]:
             resp.raise_for_status()
             data = resp.json()
             names = [m.get("id", "") for m in data.get("data", [])]
+    if b.get("allowed_models"):
+        names = [n for n in names if n in set(b["allowed_models"])]
     return [n for n in names if n]
 
 
@@ -240,8 +249,10 @@ async def select_backend(name: str, model: str | None = None) -> dict[str, Any]:
     match = next((b for b in backends if b["name"] == name), None)
     if match is None:
         raise ValueError(f"unknown LLM backend: {name!r}")
+    if (model and match.get("allowed_models")
+            and model not in match["allowed_models"]):
+        raise ValueError(f"model {model!r} is not allowed for backend {name!r}")
     state = _load_state()
-    state["selected"] = name
     state["selected"] = name
     if model is not None:
         state.setdefault("models", {})

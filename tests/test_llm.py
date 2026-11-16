@@ -33,6 +33,9 @@ def _fake_async_client(monkeypatch, response_data=None, status_code=200,
         def json(self):
             return response_data if response_data is not None else {}
 
+        def raise_for_status(self):
+            return None
+
     class FakeClient:
         def __init__(self, *a, **k):
             pass
@@ -87,6 +90,38 @@ class TestConfiguredBackends:
         monkeypatch.setattr(llm.settings, "llm_backends", "{not json")
         monkeypatch.setattr(llm.settings, "ollama_model", "legacy-model")
         assert llm._configured_backends()[0]["model"] == "legacy-model"
+
+    def test_allowed_models_restricts_discovery_and_selection(self, monkeypatch):
+        config = json.dumps([
+            {"name": "proxy", "type": "openai", "url": "http://a:8080",
+             "model": "qwen3.8-27b",
+             "allowed_models": ["qwen3.8-27b", " paid-model ", ""]},
+        ])
+        monkeypatch.setattr(llm.settings, "llm_backends", config)
+        _fake_async_client(monkeypatch, response_data={
+            "data": [{"id": "qwen3.8-27b"}, {"id": "expensive-paid-model"},
+                     {"id": "chatgpt-6.1"}]})
+
+        backend = llm._configured_backends()[0]
+        # Blank/duplicate entries drop out; the list is the operator allowlist.
+        assert backend["allowed_models"] == ["paid-model", "qwen3.8-27b"]
+
+        async def run():
+            # Discovery is filtered to the allowlist.
+            assert await llm._fetch_models(backend) == ["qwen3.8-27b"]
+            await llm.select_backend("proxy", "qwen3.8-27b")
+            with pytest.raises(ValueError, match="not allowed"):
+                await llm.select_backend("proxy", "expensive-paid-model")
+
+        asyncio_run(run())
+        assert llm._load_state()["models"]["proxy"] == "qwen3.8-27b"
+
+    def test_no_allowlist_lists_everything(self, monkeypatch):
+        monkeypatch.setattr(llm.settings, "llm_backends", json.dumps([
+            {"name": "proxy", "type": "openai", "url": "http://a:8080",
+             "model": "m1"},
+        ]))
+        assert llm._configured_backends()[0]["allowed_models"] == []
 
 
 class TestSelection:
