@@ -67,8 +67,11 @@ and the runtime to the same private network and mount the dedicated password
 file in the app. Then add the first `.env.example` OpenCode entry, retain the
 old backend and explicitly select OpenCode in the dashboard.
 Use full discovered `provider/model#variant` IDs. **Thinking effort is the
-model variant** — selected in the dashboard's model dropdown, persisted per
-backend, and applied natively by the runtime's variant settings:
+model variant** — the dashboard has two dropdowns: the model menu lists base
+models per backend, the thinking-effort menu lists the selected model's
+variants; the UI posts the combined `provider/model#variant` ref. The choice
+is persisted per backend, and applied natively by the runtime's variant
+settings:
 `#none/#low/#high/#xhigh/#max` for DeepSeek Flash (the Mistral route rejects
 `medium` — re-verified by a 1-token probe), `#low/#medium/#high/#xhigh` for
 local Qwen, `#think` (native reasoning on) / `#none` (off) for bolt.

@@ -2300,9 +2300,14 @@
                         <option value="">loading models…</option>
                     </select>
                 </label>
-                <div class="toolbar-scope">Applies to new explanations and paper-manager chats. Thinking effort is the
-                    <code>#variant</code> part of the model (e.g. <code>#low</code>, <code>#high</code>). Changing the
-                    model does not rewrite recorded paper history or trigger a run.</div>
+                <label class="field-label settings-field" for="llm-effort"><span>Thinking effort</span>
+                    <select id="llm-effort" title="Thinking effort — the selected model's variant" onchange="switchLLMEffort()">
+                        <option value="">default</option>
+                    </select>
+                </label>
+                <div class="toolbar-scope">Applies to new explanations and paper-manager chats. The thinking effort is the
+                    selected model's variant (Flash: none–max, bolt: think/none, Qwen: low–xhigh). Changing the model or
+                    effort does not rewrite recorded paper history or trigger a run.</div>
             </section>
             <section class="sim-section">
                 <h3>SAFEGUARDS</h3>
@@ -3081,64 +3086,130 @@
 
         // --- LLM backend / model switcher ---
         let llmBackends = [];
+        let llmCatalog = [];  // [{name, bases: Map(baseModel -> [variants])}]
+
+        function llmBaseOf(ref) {
+            const s = String(ref || '');
+            const i = s.indexOf('#');
+            return i === -1 ? s : s.slice(0, i);
+        }
+
+        function llmVariantOf(ref) {
+            const s = String(ref || '');
+            const i = s.indexOf('#');
+            return i === -1 ? '' : s.slice(i + 1);
+        }
+
+        function llmLabel(ref) {
+            const s = String(ref || '');
+            return s.startsWith('sentinel-local/') ? s.slice('sentinel-local/'.length) : s;
+        }
 
         async function loadLLMModels() {
             const sel = document.getElementById('llm-model');
+            const eff = document.getElementById('llm-effort');
             try {
                 const st = await api('llm/status');
                 llmBackends = st.backends || [];
-                sel.innerHTML = '';
-                for (const b of llmBackends) {
-                    const opts = [];
-                    if (b.models && b.models.length) {
-                        for (const m of b.models) {
-                            // Display without the runtime's provider prefix; the
-                            // value keeps the full provider/model#variant ref.
-                            const label = m.startsWith('sentinel-local/') ? m.slice('sentinel-local/'.length) : m;
-                            opts.push(`<option value="${escapeHtml(b.name)}::${escapeHtml(m)}">${escapeHtml(b.name)} · ${escapeHtml(label)}</option>`);
+                llmCatalog = llmBackends.map(b => {
+                    const bases = new Map();
+                    const refs = (b.models && b.models.length) ? b.models : [b.model || ''];
+                    for (const m of refs) {
+                        const base = llmBaseOf(m);
+                        if (!base) continue;
+                        const variant = llmVariantOf(m);
+                        if (!bases.has(base)) bases.set(base, []);
+                        if (variant && !bases.get(base).includes(variant)) {
+                            bases.get(base).push(variant);
                         }
-                    } else {
-                        opts.push(`<option value="${escapeHtml(b.name)}::">${escapeHtml(b.name)} · ${escapeHtml(b.model || '(default)')}</option>`);
                     }
-                    const grp = `<optgroup label="${escapeHtml(b.name)}">${opts.join('')}</optgroup>`;
+                    return { name: b.name, bases };
+                });
+                sel.innerHTML = '';
+                for (const entry of llmCatalog) {
+                    const opts = [];
+                    for (const base of entry.bases.keys()) {
+                        opts.push(`<option value="${escapeHtml(entry.name)}::${escapeHtml(base)}">${escapeHtml(entry.name)} · ${escapeHtml(llmLabel(base))}</option>`);
+                    }
+                    if (!opts.length) {
+                        opts.push(`<option value="${escapeHtml(entry.name)}::">${escapeHtml(entry.name)}</option>`);
+                    }
+                    const grp = `<optgroup label="${escapeHtml(entry.name)}">${opts.join('')}</optgroup>`;
                     const frag = document.createElement('template');
                     frag.innerHTML = grp;
                     sel.appendChild(frag.content);
                 }
                 const active = st.active_backend;
-                const activeModel = st.active_model;
+                const activeModel = st.active_model || '';
+                const activeBase = llmBaseOf(activeModel);
                 let found = false;
                 for (const opt of sel.options) {
                     const [bName, bModel] = opt.value.split('::');
-                    if (bName === active) {
-                        if (bModel === activeModel) {
-                            opt.selected = true;
-                            found = true;
-                            break;
-                        }
+                    if (bName === active && bModel === activeBase) {
+                        opt.selected = true;
+                        found = true;
+                        break;
                     }
                 }
-                if (!found && llmBackends.length && active && activeModel) {
+                if (!found && llmCatalog.length && active && activeModel) {
                     // An offline catalog must not visually replace a persisted choice.
-                    const label = activeModel.startsWith('sentinel-local/')
-                        ? activeModel.slice('sentinel-local/'.length) : activeModel;
-                    sel.add(new Option(active + ' · ' + label + ' (configured)',
-                        active + '::' + activeModel, true, true));
+                    sel.add(new Option(active + ' · ' + llmLabel(activeBase || activeModel) + ' (configured)',
+                        active + '::' + activeBase, true, true));
                 }
-                if (!llmBackends.length) {
+                if (!llmCatalog.length) {
                     sel.innerHTML = '<option value="">no LLM backends</option>';
                 }
+                populateLLMEffort(activeBase ? llmVariantOf(activeModel) : '');
             } catch (e) {
                 sel.innerHTML = '<option value="">LLM: ' + escapeHtml(e.message) + '</option>';
+                eff.innerHTML = '<option value="">—</option>';
             }
         }
 
-        async function switchLLMModel() {
+        function populateLLMEffort(selectedVariant) {
+            const eff = document.getElementById('llm-effort');
             const sel = document.getElementById('llm-model');
-            const val = sel.value;
-            const sep = val.indexOf('::');
-            const backend = sep === -1 ? val : val.slice(0, sep);
-            const model = sep === -1 ? '' : val.slice(sep + 2);
+            const sep = sel.value.indexOf('::');
+            const backend = sep === -1 ? sel.value : sel.value.slice(0, sep);
+            const base = sep === -1 ? '' : sel.value.slice(sep + 2);
+            const entry = llmCatalog.find(e => e.name === backend);
+            const variants = (entry && entry.bases.get(base)) || [];
+            eff.innerHTML = '';
+            if (!variants.length) {
+                eff.add(new Option('default', ''));
+                return;
+            }
+            for (const v of variants) eff.add(new Option(v, v));
+            eff.value = variants.includes(selectedVariant) ? selectedVariant : variants[0];
+        }
+
+        function llmSelectedRef() {
+            const sel = document.getElementById('llm-model');
+            const eff = document.getElementById('llm-effort');
+            const sep = sel.value.indexOf('::');
+            const backend = sep === -1 ? sel.value : sel.value.slice(0, sep);
+            const base = sep === -1 ? '' : sel.value.slice(sep + 2);
+            const variant = (eff && eff.value) ? '#' + eff.value : '';
+            return { backend, model: base ? base + variant : '' };
+        }
+
+        async function switchLLMModel() {
+            // Keep the current effort when the new model offers it, else the
+            // first one; then post the combined ref.
+            const eff = document.getElementById('llm-effort');
+            const keep = eff && eff.value ? eff.value : '';
+            populateLLMEffort(keep);
+            const { backend, model } = llmSelectedRef();
+            await postLLMSelect(backend, model,
+                'LLM switched to ' + backend + (model ? ' · ' + model : ''));
+        }
+
+        async function switchLLMEffort() {
+            const { backend, model } = llmSelectedRef();
+            await postLLMSelect(backend, model, 'Thinking effort saved');
+        }
+
+        async function postLLMSelect(backend, model, okMessage) {
             if (!backend) return;
             try {
                 await api('llm/select', {
@@ -3146,7 +3217,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ backend, model }),
                 });
-                setStatus('LLM switched to ' + backend + (model ? ' · ' + model : ''), true);
+                setStatus(okMessage, true);
             } catch (e) {
                 setStatus('LLM switch failed: ' + e.message, false);
                 loadLLMModels();
