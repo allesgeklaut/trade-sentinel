@@ -140,6 +140,39 @@ async def _seed_book(mem_db, tickers=("AAA",)):
         await s.commit()
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_opencode_http_scan_and_manual_without_searxng(
+        client, mem_db, scan_env, monkeypatch, enabled):
+    from tests.test_newsagent_opencode import _envelope, _opencode_backend
+
+    await _seed_book(mem_db)
+    monkeypatch.setattr(settings, "searxng_mcp_url", "")
+    monkeypatch.setattr(settings, "opencode_research_enabled", enabled)
+
+    async def backend():
+        return _opencode_backend()
+
+    async def research(*args):
+        return _envelope()
+
+    monkeypatch.setattr(newsagent.llm_mod, "current_backend", backend)
+    monkeypatch.setattr(newsagent, "_run_native_research", research)
+    manual = (await client.post("/api/news/consult", json={"ticker": "AAA"})).json()
+    scan = (await client.post("/api/news/scan")).json()
+    if enabled:
+        assert manual["ok"], manual
+        assert scan["ok"] and scan["started"], scan
+        finished = await _wait_scan(client)
+        assert not finished["errors"], finished
+        async with mem_db() as session:
+            rows = (await session.scalars(select(LlmSellDecision))).all()
+        assert len(rows) == 2
+        assert all(json.loads(row.context)["news_source"] == "opencode-keyless" for row in rows)
+    else:
+        assert not manual["ok"] and "OPENCODE_RESEARCH_ENABLED" in manual["reason"]
+        assert not scan["ok"] and "OPENCODE_RESEARCH_ENABLED" in scan["reason"]
+
+
 async def _seed_books(mem_db, monthly=("AAA",), daily=("AAA", "BBB")):
     """The UNION seed (same as test_newsagent_nightly): monthly positions
     for ``monthly``, daily-core positions for ``daily`` + one candle each."""

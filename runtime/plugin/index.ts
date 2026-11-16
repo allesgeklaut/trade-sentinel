@@ -1,6 +1,6 @@
 // OpenCode V2.3.0 plugin. No npm dependencies or developer configuration.
 const MARKER = "trade-sentinel-runtime/1"
-const ALLOWED = new Set(["searxng_searxng_web_search", "searxng_web_url_read"])
+const ALLOWED = new Set(["websearch", "webfetch"])
 
 export default {
   id: "trade-sentinel-runtime",
@@ -52,6 +52,10 @@ export default {
       // duplicate the input or flatten role boundaries into a user message.
       event.messages = [...messages, ...original.slice(index + 1)]
       event.system = system
+      // No system-prompt mutation: the application owns its prompts
+      // byte-for-byte. The built-in websearch/webfetch descriptions carry
+      // the usage semantics; proposal safety is enforced deterministically
+      // by the application regardless of what the model reads.
       if (meta.temperature !== null && meta.temperature !== undefined) {
         if (typeof meta.temperature !== "number" || !Number.isFinite(meta.temperature)) {
           throw new Error("Invalid temperature")
@@ -60,25 +64,21 @@ export default {
         if (meta.temperature === 0) event.options.topP = 1
       }
       if (meta.reasoning_effort) event.options.reasoningEffort = meta.reasoning_effort
-      if (event.agent === "trade-chat") {
-        event.tools = {}
-      } else {
-        event.tools = Object.fromEntries(
-          Object.entries(event.tools).filter(([name]) => ALLOWED.has(name)),
-        )
-        if (!Object.keys(event.tools).length) throw new Error("Research MCP tools unavailable")
-        const search = event.tools.searxng_searxng_web_search
-        if (search && typeof meta.tool_note === "string" && meta.tool_note) {
-          search.description += `\n${meta.tool_note}`
-          const engines = search.input?.properties?.engines
-          if (engines) engines.description = `${engines.description ?? ""} ${meta.tool_note}`
-        }
+      // Both agents share the same read-only web-search surface; the model
+      // decides whether to use it on each turn.
+      event.tools = Object.fromEntries(
+        Object.entries(event.tools).filter(([name]) => ALLOWED.has(name)),
+      )
+      if (![...ALLOWED].every((name) => event.tools[name])) {
+        throw new Error("Built-in search/reader unavailable")
+      }
+      {
         const key = `${event.sessionID}:${original[index].id ?? index}`
         const count = (steps.get(key) ?? 0) + 1
         steps.set(key, count)
         const guard = meta.hang_guard_turns ?? 50
         if (!Number.isInteger(guard) || guard < 1 || guard > 50 || count > guard) {
-          throw new Error("Trade Sentinel research hang guard")
+          throw new Error("Trade Sentinel tool-loop hang guard")
         }
       }
     })

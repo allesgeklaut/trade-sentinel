@@ -16,6 +16,8 @@ from __future__ import annotations
 import sys
 import types
 
+import pytest
+
 from app import newsagent
 
 # ---------------------------------------------------------------------------
@@ -34,7 +36,7 @@ def _ctx():
 
 
 def _tool_call(*, cid="call_1", status="completed", executed=True,
-               name="searxng_web_search", error=None,
+               name="websearch", error=None,
                output="search result text", **over):
     """The adapter's reconciled per-call shape (``_normalize_tool_call``)."""
     entry = {"id": cid, "name": name, "status": status,
@@ -181,7 +183,7 @@ async def test_native_hold_records_adapter_audit(monkeypatch):
                             "cache_write_tokens": 0.0,
                             "total_tokens": 15.0, "cost_usd": 0.01}
     assert rec["session_id"] == "ses_123"
-    assert rec["news_source"] == "searxng-mcp"
+    assert rec["news_source"] == "opencode-keyless"
     assert rec["temperature"] == 0.6
     assert rec["prompt_version"] == "sellshadow/1-d"
     assert rec["schema"] == "newsagent-consult/1"
@@ -295,7 +297,7 @@ async def test_native_all_tool_calls_failed_mcp_is_fail_safe(monkeypatch):
     rec = await newsagent.run_agent(_ctx(), event_id="D:ACME:2026-11-01")
 
     assert rec["decision"] == "HOLD" and rec["fail_safe"] is True
-    assert "mcp unavailable" in rec["fail_reason"]
+    assert "research tools unavailable" in rec["fail_reason"]
 
 
 async def test_native_all_failed_args_keeps_the_model_verdict(monkeypatch):
@@ -377,6 +379,25 @@ async def test_native_incomplete_trace_is_fail_safe(monkeypatch):
 
     assert rec["fail_safe"] is True
     assert "incomplete" in rec["fail_reason"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_native_enable_gate_does_not_require_or_obey_searxng(monkeypatch, enabled):
+    _active_backend(monkeypatch, _opencode_backend())
+    monkeypatch.setattr(newsagent.settings, "opencode_research_enabled", enabled)
+    for url in ("", "http://legacy-search/mcp"):
+        monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", url)
+        reason = await newsagent.research_disabled_reason()
+        assert (reason is None) is enabled
+        if not enabled:
+            assert "OPENCODE_RESEARCH_ENABLED" in reason
+
+
+async def test_native_flag_does_not_enable_legacy_research(monkeypatch):
+    _active_backend(monkeypatch, {"type": "openai"})
+    monkeypatch.setattr(newsagent.settings, "opencode_research_enabled", True)
+    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "")
+    assert "SEARXNG_MCP_URL" in await newsagent.research_disabled_reason()
 
 
 async def test_native_trace_not_a_list_is_fail_safe(monkeypatch):
@@ -482,9 +503,7 @@ async def test_native_adapter_non_dict_is_fail_safe(monkeypatch):
 # ---------------------------------------------------------------------------
 
 async def test_native_does_not_require_searxng_mcp_url(monkeypatch):
-    """The native runtime configures its MCP separately; the legacy
-    ``SEARXNG_MCP_URL`` gate must not short-circuit the native branch. (The
-    nightly/manual drivers still use the setting as their enable gate.)"""
+    """Native keyless research has no MCP dependency; drivers have a separate flag."""
     _active_backend(monkeypatch, _opencode_backend())
     monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "")
     _native(monkeypatch, _envelope(tool_calls=[_tool_call()], turns=2))
@@ -569,12 +588,11 @@ async def test_native_adapter_call_signature_and_frozen_prompt(monkeypatch):
     captured = {}
 
     async def run_research(backend, messages, *, temperature,
-                           hang_guard_turns, tool_note):
+                           hang_guard_turns):
         captured["backend"] = backend
         captured["messages"] = messages
         captured["temperature"] = temperature
         captured["hang_guard_turns"] = hang_guard_turns
-        assert tool_note == newsagent._INSTANCE_ENGINES_NOTE
         return _envelope()
 
     mod = types.ModuleType("app.opencode_backend")

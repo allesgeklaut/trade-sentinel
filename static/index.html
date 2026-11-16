@@ -2300,8 +2300,9 @@
                         <option value="">loading models…</option>
                     </select>
                 </label>
-                <div class="toolbar-scope">Applies to new explanations and paper-manager chats. Changing the model does
-                    not rewrite recorded paper history or trigger a run.</div>
+                <div class="toolbar-scope">Applies to new explanations and paper-manager chats. Thinking effort is the
+                    <code>#variant</code> part of the model (e.g. <code>#low</code>, <code>#high</code>). Changing the
+                    model does not rewrite recorded paper history or trigger a run.</div>
             </section>
             <section class="sim-section">
                 <h3>SAFEGUARDS</h3>
@@ -2314,7 +2315,7 @@
                 <details class="info-fold">
                     <summary>Scope &amp; safety</summary>
                     <p class="toolbar-scope">Environment limits, scheduling and provider credentials are configured on the
-                        server; this slice exposes only the active LLM model here.</p>
+                        server; model and thinking effort (the model variant) are selected here.</p>
                 </details>
             </section>
             <section class="sim-section" id="settings-db">
@@ -3091,7 +3092,10 @@
                     const opts = [];
                     if (b.models && b.models.length) {
                         for (const m of b.models) {
-                            opts.push(`<option value="${escapeHtml(b.name)}::${escapeHtml(m)}">${escapeHtml(b.name)} · ${escapeHtml(m)}</option>`);
+                            // Display without the runtime's provider prefix; the
+                            // value keeps the full provider/model#variant ref.
+                            const label = m.startsWith('sentinel-local/') ? m.slice('sentinel-local/'.length) : m;
+                            opts.push(`<option value="${escapeHtml(b.name)}::${escapeHtml(m)}">${escapeHtml(b.name)} · ${escapeHtml(label)}</option>`);
                         }
                     } else {
                         opts.push(`<option value="${escapeHtml(b.name)}::">${escapeHtml(b.name)} · ${escapeHtml(b.model || '(default)')}</option>`);
@@ -3114,8 +3118,12 @@
                         }
                     }
                 }
-                if (!found && llmBackends.length) {
-                    sel.selectedIndex = 0;
+                if (!found && llmBackends.length && active && activeModel) {
+                    // An offline catalog must not visually replace a persisted choice.
+                    const label = activeModel.startsWith('sentinel-local/')
+                        ? activeModel.slice('sentinel-local/'.length) : activeModel;
+                    sel.add(new Option(active + ' · ' + label + ' (configured)',
+                        active + '::' + activeModel, true, true));
                 }
                 if (!llmBackends.length) {
                     sel.innerHTML = '<option value="">no LLM backends</option>';

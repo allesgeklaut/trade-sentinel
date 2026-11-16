@@ -1012,7 +1012,7 @@ async def news_consult(req: NewsConsultRequest):
     rationale, citations, turns, tool_calls, latency_ms, fail_safe,
     fail_reason, event_id, model, backend. A fail-safe record IS a valid
     response — this route NEVER 500s on an agent failure. Knob off
-    (SEARXNG_MCP_URL unset) or an unknown ticker answer honestly with
+    (backend research knob unset) or an unknown ticker answer honestly with
     ok:false + reason (HTTP 200, not an error status). A consult already in
     flight for the same ticker is refused the same way (200 ok:false) — the
     client-side disable-during-run is not enough against a second tab or a
@@ -1093,17 +1093,17 @@ async def news_scan():
     request.
 
     Honest refusals (200 ok:false, this route's convention — nothing is
-    started): knob off (SEARXNG_MCP_URL unset — the same disabled reason
+    started): backend research knob off (the same disabled reason
     the consult route uses), a full scan already running, any per-ticker
     consult in flight, or an empty union / no stored sessions. The scan
     NEVER 500s: a per-name failure lands in the status state's errors[].
     """
     global _NEWS_SCAN_TASK
     from . import newsagent
-    if not settings.searxng_mcp_url:
+    disabled = await newsagent.research_disabled_reason()
+    if disabled:
         # The knob-off convention, same reason string as the consult route.
-        return {"ok": False,
-                "reason": "the D step is disabled — SEARXNG_MCP_URL is not set"}
+        return {"ok": False, "reason": disabled}
     if _NEWS_SCAN_STATE["running"]:
         return {"ok": False, "reason": "a full scan is already running"}
     if _NEWS_CONSULT_IN_FLIGHT:

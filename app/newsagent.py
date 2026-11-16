@@ -15,8 +15,8 @@ Wire: the app's ONE LLM wire (``llm.chat`` with the OpenAI tools surface)
 at TEMPERATURE (the DeepSeek family's own documented recommendation,
 0.6 — chosen to prevent the greedy-repetition pathology; recorded in
 every row) and the operator's reasoning-effort knob (recorded too).
-Tools: the shared searxng MCP via :mod:`app.mcpclient` — the ONLY news
-path for D (no direct-SearXNG client, the owner's call).
+Tools: OpenCode uses built-in keyless websearch + webfetch. Legacy backends
+retain the shared SearXNG MCP via :mod:`app.mcpclient`.
 
 Every run records a verdict in the ``LlmSellDecision`` ledger (event_type
 "D", engine "monthly"). The scan itself never trades; the separate nightly
@@ -71,6 +71,7 @@ PROMPT_VERSION = "sellshadow/1-d"
 SCHEMA_RECORD = "newsagent-consult/1"
 SCHEMA_RUN = "newsagent-run/1"
 NEWS_SOURCE = "searxng-mcp"
+OPENCODE_NEWS_SOURCE = "opencode-keyless"
 ERROR_TEXT_MAX = 200
 # The MANUAL-look marker: manual consults (run_manual_consult / the CLI's
 # --fresh) use the 4-part event_id ``D:{ticker}:{as_of}:m`` — never deduped
@@ -302,8 +303,17 @@ async def _run_native_research(backend: dict, messages: list[dict]) -> dict:
     from .opencode_backend import run_research
     return await run_research(
         backend, messages, temperature=TEMPERATURE,
-        hang_guard_turns=HANG_GUARD_TURNS,
-        tool_note=_INSTANCE_ENGINES_NOTE)
+        hang_guard_turns=HANG_GUARD_TURNS)
+
+
+async def research_disabled_reason(*, mcp=None, transport=None) -> str | None:
+    """Backend-specific enable gate shared by scan, manual consult and HTTP."""
+    if mcp is None and transport is None and await _active_opencode_backend() is not None:
+        if not settings.opencode_research_enabled:
+            return "the D step is disabled — OPENCODE_RESEARCH_ENABLED is not set"
+    elif not settings.searxng_mcp_url:
+        return "the D step is disabled — SEARXNG_MCP_URL is not set"
+    return None
 
 
 def _as_count(value) -> int | None:
@@ -361,7 +371,7 @@ def _audit_native_trace(trace, tool_calls) -> tuple[bool, bool, str | None]:
     The adapter returns ``tool_calls`` as the reconciled list of
     ``{id, name, status, input, output, error, executed}`` dicts; a bare
     non-negative count with a legacy-shaped ``trace`` list is also accepted
-    (older/mocked envelopes). Returns ``(any_success, any_mcp_error,
+    (older/mocked envelopes). Returns ``(any_success, any_tool_error,
     problem)``.
 
     ``problem`` is a fail-safe reason when a call is still in flight or was
@@ -369,12 +379,10 @@ def _audit_native_trace(trace, tool_calls) -> tuple[bool, bool, str | None]:
     unknown, or a count disagrees with the trace. The record must never
     grade an unexecuted/ambiguous research run as a real verdict.
 
-    Failure classes mirror the legacy loop: ``mcp`` (the tool/middleman
-    errored — the outage fail-safe keys on it) and ``args`` (the model's own
-    unparsable arguments — loop semantics, the model saw the error). The
-    native adapter does not label its failures, so an executed call that
-    errored is the ``mcp`` class: the tool ran and failed, which is exactly
-    the middleman outage the legacy loop keys on.
+    Failure classes are ``tool`` (native search/reader failure), ``mcp``
+    (legacy-shaped envelopes), and ``args`` (model argument failures). The
+    first two feed the all-tools-failed outage rule; argument failures retain
+    the legacy loop semantics since the model saw the error.
     """
     if not isinstance(trace, list):
         return False, False, "tool trace is not a list"
@@ -392,7 +400,7 @@ def _audit_native_trace(trace, tool_calls) -> tuple[bool, bool, str | None]:
     if not isinstance(entries, list):
         return False, False, "tool trace is not a list"
     any_success = False
-    any_mcp_error = False
+    any_tool_error = False
     for i, entry in enumerate(entries):
         if not isinstance(entry, dict):
             return False, False, f"tool trace entry {i} is not an object"
@@ -409,8 +417,8 @@ def _audit_native_trace(trace, tool_calls) -> tuple[bool, bool, str | None]:
             kind = str(entry.get("kind") or "").strip().lower()
             if ok:
                 any_success = True
-            elif kind == "mcp":
-                any_mcp_error = True
+            elif kind in ("mcp", "tool"):
+                any_tool_error = True
             elif kind == "args":
                 continue
             else:
@@ -434,17 +442,17 @@ def _audit_native_trace(trace, tool_calls) -> tuple[bool, bool, str | None]:
         kind = str(entry.get("kind") or "").strip().lower()
         if kind == "args":
             continue
-        if kind and kind != "mcp":
+        if kind and kind not in ("mcp", "tool"):
             return False, False, f"tool call {i} has an unknown failure kind {kind!r}"
-        any_mcp_error = True
-    return any_success, any_mcp_error, None
+        any_tool_error = True
+    return any_success, any_tool_error, None
 
 
 async def _run_native_agent(context: dict, event_id: str, backend: dict,
                             started: float) -> dict:
     """One OpenCode-native research run.
 
-    The adapter owns the session, the MCP tool execution and the trace; this
+    The adapter owns the session, native tool execution and the trace; this
     function owns the app's verdict/fail-safe/audit contract: the unchanged
     ``parse_verdict``, the same all-calls-failed outage rule, a strict trace
     audit (incomplete/nonexecuted/unknown failures fail safe), the hang
@@ -496,7 +504,7 @@ async def _run_native_agent(context: dict, event_id: str, backend: dict,
                 parsed = _fail_safe(
                     "native run reported an invalid tool_calls count")
             else:
-                any_success, any_mcp_error, trace_problem = \
+                any_success, any_tool_error, trace_problem = \
                     _audit_native_trace(trace_raw, tool_calls_raw)
                 if trace_problem:
                     parsed = _fail_safe(trace_problem)
@@ -511,13 +519,13 @@ async def _run_native_agent(context: dict, event_id: str, backend: dict,
                         f"({turns} turns > {HANG_GUARD_TURNS})")
                 else:
                     parsed = parse_verdict(str(result.get("text") or ""))
-                    if tool_calls > 0 and not any_success and any_mcp_error:
+                    if tool_calls > 0 and not any_success and any_tool_error:
                         # Same outage rule as the legacy loop: every call
                         # failed AND the middleman errored — the research
                         # never obtained any information, so the consult did
                         # not happen.
                         parsed = _fail_safe(
-                            "mcp unavailable (all tool calls failed)")
+                            "research tools unavailable (all tool calls failed)")
     except Exception as e:  # noqa: BLE001 — ANY adapter failure is the fail-safe
         error_class, error = type(e).__name__, str(e)[:ERROR_TEXT_MAX]
         logger.warning("newsagent %s: native adapter failure (%s): %s",
@@ -546,7 +554,8 @@ async def _run_native_agent(context: dict, event_id: str, backend: dict,
                          backend=backend_name, model=model, error=error,
                          error_class=error_class,
                          latency_ms=_latency_ms(started),
-                         usage=usage, session_id=session_id)
+                         usage=usage, session_id=session_id,
+                         news_source=OPENCODE_NEWS_SOURCE)
 
 
 async def run_agent(context: dict, *, event_id: str,
@@ -565,11 +574,8 @@ async def run_agent(context: dict, *, event_id: str,
     are left at their defaults (``mcp is None and transport is None``) AND
     the active backend's type is ``opencode``. Every injected/legacy path
     (and every non-opencode backend) keeps the loop below unchanged. The
-    native runtime configures its MCP/tools separately, so this branch does
-    NOT require ``settings.searxng_mcp_url``; the nightly/manual drivers
-    still use that setting as their enable gate (see ``run_news_scan`` /
-    ``run_manual_consult``), so a native nightly run needs it set as the
-    enable flag even though the adapter does not read it.
+    native runtime uses built-in websearch/webfetch and needs no SearXNG URL.
+    The nightly/manual drivers use OPENCODE_RESEARCH_ENABLED for this backend.
     """
     started = time.perf_counter()
     own_client = mcp is None
@@ -676,7 +682,7 @@ def _build_record(context: dict, event_id: str, parsed: dict, *, trace: list,
                   turns: int, tool_calls: int, backend: str, model: str,
                   error: str | None, error_class: str | None,
                   latency_ms: float, usage=None,
-                  session_id: str = "") -> dict:
+                  session_id: str = "", news_source: str = NEWS_SOURCE) -> dict:
     fail_reason = None
     if parsed.get("fail_safe"):
         fail_reason = (f"{error_class}: {error}"
@@ -689,7 +695,10 @@ def _build_record(context: dict, event_id: str, parsed: dict, *, trace: list,
         "event_type": "D",
         "prompt_version": PROMPT_VERSION,
         "temperature": TEMPERATURE,
-        "reasoning_effort": str(settings.llm_reasoning_effort or ""),
+        # The effective effort: the selected model variant owns it on the
+        # OpenCode backend; legacy backends record the operator's env knob.
+        "reasoning_effort": str(model.partition("#")[2]
+                                or settings.llm_reasoning_effort or ""),
         "decision": parsed["decision"],
         "rationale": str(parsed.get("rationale") or ""),
         "citations": parsed.get("citations") or [],
@@ -702,7 +711,7 @@ def _build_record(context: dict, event_id: str, parsed: dict, *, trace: list,
         "turns": turns,
         "tool_calls": tool_calls,
         "trace": trace,
-        "news_source": NEWS_SOURCE,
+        "news_source": news_source,
         "backend": backend,
         "model": model,
         # Additive native-runtime audit fields: None/"" on every legacy path
@@ -890,11 +899,8 @@ async def run_news_scan(*, as_of: str | None = None, limit: int | None = None,
     Semantics (unchanged from the CLI driver):
 
     * no stored sessions -> status "no-sessions", nothing written;
-    * knob off (``not dry_run and not settings.searxng_mcp_url``) ->
-      status "disabled": the knob-off convention — DISABLED, not broken,
-      zero DB writes, no error. This setting is the D step's ENABLE gate
-      even on the OpenCode-native backend (which configures its own
-      MCP/tools): a non-empty value enables the nightly consult;
+    * backend research knob off -> status "disabled": zero DB writes.
+      OpenCode uses OPENCODE_RESEARCH_ENABLED; legacy uses SEARXNG_MCP_URL;
     * scan-time dedupe (mirrors type C, selllayer.py): a CONSULTED row
       (parsed AND NOT fail-safe) with event_id ``D:{ticker}:{as_of}``
       silences the name for that night (counted in ``n_deduped``); a
@@ -935,13 +941,11 @@ async def run_news_scan(*, as_of: str | None = None, limit: int | None = None,
             "contexts": [], "runs": []}
     if as_of is None:
         return {"status": "no-sessions", **base}
-    if not dry_run and not settings.searxng_mcp_url:
-        # The knob-off convention: the step is DISABLED, not broken —
-        # zero ledger rows, no error. On the native backend this setting is
-        # the enable flag (the adapter configures its own MCP/tools).
-        logger.info("news scan: SEARXNG_MCP_URL is not set — the D step is "
-                    "disabled (the knob-off convention)")
-        return {"status": "disabled", **base}
+    if not dry_run:
+        disabled = await research_disabled_reason(mcp=mcp, transport=transport)
+        if disabled:
+            logger.info("news scan: %s", disabled)
+            return {"status": "disabled", **base}
     contexts, execution_scopes = await _book_snapshot(as_of, limit)
     generated_at = generated_at or datetime.now(UTC).isoformat()
     out_dir = Path(out_dir)
@@ -1024,6 +1028,7 @@ async def run_news_scan(*, as_of: str | None = None, limit: int | None = None,
     artifact = {"schema": SCHEMA_RUN, "as_of": as_of,
                 "generated_at": generated_at, "dry_run": bool(dry_run),
                 "knob_searxng_mcp_url": bool(settings.searxng_mcp_url),
+                "knob_opencode_research_enabled": settings.opencode_research_enabled,
                 "runs": runs}
     try:
         artifact_path.write_text(
@@ -1064,9 +1069,7 @@ async def run_manual_consult(ticker: str, *, as_of: str | None = None,
     ``record`` is the ``run_agent`` record (which carries the ledger
     event_id); a fail-safe record is a valid ``ok: True`` result.
 
-    ``SEARXNG_MCP_URL`` is the D step's ENABLE gate even on the
-    OpenCode-native backend (which configures its own MCP/tools); the
-    native adapter does not read it.
+    OpenCode uses OPENCODE_RESEARCH_ENABLED; legacy uses SEARXNG_MCP_URL.
     """
     try:
         ticker = str(ticker or "").strip().upper()
@@ -1077,15 +1080,10 @@ async def run_manual_consult(ticker: str, *, as_of: str | None = None,
             return {"ok": False,
                     "reason": "no stored sessions in the DB (candles empty) — "
                               "nothing to consult"}
-        if not settings.searxng_mcp_url:
-            # The knob-off convention: DISABLED, not broken — zero rows.
-            # On the native backend this setting is the enable flag (the
-            # adapter configures its own MCP/tools).
-            logger.info("manual news consult: SEARXNG_MCP_URL is not set — "
-                        "the D step is disabled (the knob-off convention)")
-            return {"ok": False,
-                    "reason": "the D step is disabled — SEARXNG_MCP_URL is "
-                              "not set"}
+        disabled = await research_disabled_reason(mcp=mcp, transport=transport)
+        if disabled:
+            logger.info("manual news consult: %s", disabled)
+            return {"ok": False, "reason": disabled}
         contexts, execution_scopes = await _book_snapshot(as_of)
         ctx = next((c for c in contexts if c["ticker"] == ticker), None)
         if ctx is None:
@@ -1139,8 +1137,7 @@ async def _cmd_news(args) -> int:
     if result["status"] == "disabled":
         # The knob-off convention: the step is DISABLED, not broken —
         # exit 0 with an explicit message (no ledger rows).
-        print("SEARXNG_MCP_URL is not set — the D step is disabled "
-              "(the knob-off convention)")
+        print(await research_disabled_reason() or "the D step is disabled")
         return 0
     as_of = result["as_of"]
     mode = ("fresh MANUAL scan — event_id marker :m, NO dedupe (every "

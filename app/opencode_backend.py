@@ -652,6 +652,10 @@ def _prompt_text(messages: list[dict[str, Any]]) -> str:
 
 
 def _reasoning_effort(backend: Mapping[str, Any], ref: ModelRef) -> str | None:
+    # A selected variant owns its reasoning options: the runtime's variant
+    # settings apply natively, so no explicit effort is sent on the wire.
+    if ref.variant:
+        return None
     value = backend.get("reasoning_effort")
     if value is None:
         value = settings.llm_reasoning_effort
@@ -747,7 +751,6 @@ async def _prompt(
     temperature: float | None,
     reasoning_effort: str | None,
     hang_guard_turns: int | None = None,
-    tool_note: str = "",
 ) -> str:
     body = {
         "text": prompt_text,
@@ -757,7 +760,6 @@ async def _prompt(
                 "temperature": temperature,
                 "reasoning_effort": reasoning_effort,
                 "hang_guard_turns": hang_guard_turns,
-                "tool_note": tool_note,
             }
         },
     }
@@ -920,13 +922,18 @@ def _token_totals_from_info(tokens: Any) -> dict[str, float]:
 def _normalize_usage(totals: Mapping[str, Any], cost: Any) -> dict[str, float]:
     input_tokens = _num(totals.get("input"))
     output_tokens = _num(totals.get("output"))
+    reasoning_tokens = _num(totals.get("reasoning"))
+    cache_read_tokens = _num(totals.get("cache_read"))
+    cache_write_tokens = _num(totals.get("cache_write"))
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
-        "reasoning_tokens": _num(totals.get("reasoning")),
-        "cache_read_tokens": _num(totals.get("cache_read")),
-        "cache_write_tokens": _num(totals.get("cache_write")),
-        "total_tokens": input_tokens + output_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "cache_write_tokens": cache_write_tokens,
+        # V2 splits cached input and reasoning output into separate buckets.
+        "total_tokens": (input_tokens + output_tokens + reasoning_tokens
+                         + cache_read_tokens + cache_write_tokens),
         "cost_usd": _num(cost),
     }
 
@@ -958,7 +965,7 @@ def _normalize_tool_call(part: Mapping[str, Any]) -> dict[str, Any]:
     status = state.get("status")
     if status not in ("streaming", "running", "completed", "error"):
         raise OpenCodeProtocolError(f"assistant tool part has invalid status {status!r}")
-    return {
+    result = {
         "id": tool_id,
         "name": name,
         "status": status,
@@ -967,6 +974,10 @@ def _normalize_tool_call(part: Mapping[str, Any]) -> dict[str, Any]:
         "error": state.get("error"),
         "executed": bool(part.get("executed", False)),
     }
+    metadata = state.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("provider"), str):
+        result["search_provider"] = metadata["provider"]
+    return result
 
 
 def _structured_error(error: Any) -> str:
@@ -1669,7 +1680,6 @@ async def _run_turn(
     timeout_s: Any,
     hang_guard_turns: int | None,
     idle_timeout: bool = False,
-    tool_note: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     cfg: dict[str, Any] | None = None
     ref: ModelRef | None = None
@@ -1679,6 +1689,13 @@ async def _run_turn(
     live_text: list[str] = []
     live_reasoning: list[str] = []
     live_tool_calls: dict[str, dict[str, Any]] = {}
+    # Chat only: per-step text buffers keyed by assistantMessageID, plus the
+    # text of the last step that finished with "stop". A step that ends in
+    # tool calls is commentary and is never delivered; only the reconciled
+    # final text is, so pre-tool commentary can never reach user history or
+    # the proposal parser. live_text keeps everything for error diagnostics.
+    chat_step_text: dict[str, list[str]] = {}
+    chat_final_step_text = ""
     live_tokens = _empty_token_totals()
     live_cost = 0.0
     saw_step_usage = False
@@ -1735,7 +1752,6 @@ async def _run_turn(
                         normalized_temperature,
                         effort,
                         guard,
-                        tool_note,
                     )
 
                     async for event_name, payload in events:
@@ -1762,7 +1778,17 @@ async def _run_turn(
                             delta = data.get("delta")
                             if isinstance(delta, str) and delta:
                                 live_text.append(delta)
-                                yield {"type": "delta", "text": delta}
+                                if agent == CHAT_AGENT:
+                                    # Buffered per step; delivered only after the
+                                    # durable reconciliation proves it final. A
+                                    # "thinking" keepalive still flows so the SSE
+                                    # stream and the typing indicator stay alive.
+                                    step_id = data.get("assistantMessageID")
+                                    if isinstance(step_id, str):
+                                        chat_step_text.setdefault(step_id, []).append(delta)
+                                    yield {"type": "thinking"}
+                                else:
+                                    yield {"type": "delta", "text": delta}
                         elif event_type == "session.reasoning.delta":
                             started = True
                             delta = data.get("delta")
@@ -1772,9 +1798,15 @@ async def _run_turn(
                         elif event_type == "session.text.ended":
                             started = True
                             text = data.get("text")
-                            if (agent != CHAT_AGENT and isinstance(text, str)
-                                    and text and not live_text):
-                                live_text.append(text)
+                            if isinstance(text, str) and text:
+                                if agent == CHAT_AGENT:
+                                    step_id = data.get("assistantMessageID")
+                                    if (isinstance(step_id, str)
+                                            and not chat_step_text.get(step_id)):
+                                        chat_step_text[step_id] = [text]
+                                        live_text.append(text)
+                                elif not live_text:
+                                    live_text.append(text)
                         elif event_type == "session.reasoning.ended":
                             started = True
                             text = data.get("text")
@@ -1803,6 +1835,8 @@ async def _run_turn(
                                 tool["input"] = data.get("input")
                                 tool["executed"] = bool(data.get("executed"))
                                 tool["status"] = "running"
+                                if agent == CHAT_AGENT:
+                                    yield {"type": "thinking"}
                         elif event_type == "session.tool.success":
                             started = True
                             tool_id = data.get("id")
@@ -1827,6 +1861,15 @@ async def _run_turn(
                                 raise OpenCodeStreamError(
                                     f"model step has invalid finish {finish!r}"
                                 )
+                            if agent == CHAT_AGENT:
+                                step_id = data.get("assistantMessageID")
+                                buffered = (chat_step_text.pop(step_id, [])
+                                            if isinstance(step_id, str) else [])
+                                if finish == "stop":
+                                    # Remember the final step's streamed text;
+                                    # the durable reconciliation verifies it.
+                                    chat_final_step_text = "".join(buffered)
+                                # A tool-call step's text is commentary: discarded.
                             _accumulate_token_info(live_tokens, data.get("tokens"))
                             live_cost += _num(data.get("cost"))
                             saw_step_usage = True
@@ -1888,20 +1931,35 @@ async def _run_turn(
                 for message in final_messages:
                     if message.get("type") == "assistant":
                         _check_model_ref(message.get("model"), ref)
-                if agent == CHAT_AGENT and reconciled["tool_calls"]:
-                    raise OpenCodeStreamError("chat attempted a forbidden tool call")
                 if agent == CHAT_AGENT:
-                    delivered = "".join(live_text)
+                    forbidden = [
+                        call for call in reconciled["tool_calls"]
+                        if call["name"] not in {"websearch", "webfetch"}
+                    ]
+                    unfinished = [
+                        call for call in reconciled["tool_calls"]
+                        if call["name"] in {"websearch", "webfetch"}
+                        and call["status"] not in {"completed", "error"}
+                    ]
+                    if forbidden:
+                        raise OpenCodeStreamError(
+                            "chat attempted a forbidden tool call"
+                        )
+                    if unfinished:
+                        raise OpenCodeStreamError(
+                            "chat ended with an unfinished tool call"
+                        )
+                    # The durable final text is the single delivered delta, so
+                    # delta-based portfolio persistence and done-based ticker
+                    # history see exactly the same complete text. Intermediate
+                    # commentary stays in the native audit, never user history.
                     complete = str(reconciled["text"])
-                    if not complete.startswith(delivered):
-                        raise OpenCodeStreamError("streamed text disagrees with durable chat reply")
-                    # Portfolio streaming persists the delivered deltas. Recover
-                    # a missing suffix before done so its history/proposal parser
-                    # sees the same complete text as the ticker chat UI.
-                    if len(complete) > len(delivered):
-                        suffix = complete[len(delivered):]
-                        live_text.append(suffix)
-                        yield {"type": "delta", "text": suffix}
+                    if (chat_final_step_text
+                            and not complete.startswith(chat_final_step_text)):
+                        raise OpenCodeStreamError(
+                            "streamed text disagrees with durable chat reply"
+                        )
+                    yield {"type": "delta", "text": complete}
                 turns = step_count or int(reconciled["assistant_count"])
                 terminal_event = _result_event(
                     "done",
@@ -2082,7 +2140,7 @@ async def chat_stream(
             agent=CHAT_AGENT,
             temperature=temperature,
             timeout_s=timeout_s,
-            hang_guard_turns=None,
+            hang_guard_turns=50,
         )
     ) as events:
         async for event in events:
@@ -2099,8 +2157,8 @@ async def chat(
 ) -> dict[str, Any]:
     """Run one non-streaming chat turn and return the reconciled result.
 
-    ``tools`` is intentionally unsupported: native tool execution belongs to
-    ``run_research`` and its dedicated MCP runtime, not the chat surface.
+    Caller-supplied ``tools`` are unsupported; the restricted runtime owns the
+    built-in read-only websearch/webfetch surface on every turn.
     """
     if tools is not None:
         raise OpenCodeUnsupportedError(
@@ -2132,9 +2190,8 @@ async def run_research(
     hang_guard_turns: int | None = None,
     *,
     timeout_s: float | None = None,
-    tool_note: str = "",
 ) -> dict[str, Any]:
-    """Run a full native OpenCode research session with MCP tools.
+    """Run a full native OpenCode research session with websearch/webfetch.
 
     The ``trade-research`` agent owns the native tool loop.  ``hang_guard_turns``
     is a required positive native-step bound; exceeding it interrupts the
@@ -2176,7 +2233,6 @@ async def run_research(
                 timeout_s=effective_timeout,
                 hang_guard_turns=guard,
                 idle_timeout=True,
-                tool_note=tool_note,
             )
         ) as events:
             async for event in events:
@@ -2225,14 +2281,13 @@ async def run_research(
             output = _structured_error(call.get("error"))
         error = call.get("error") or {}
         message = error.get("message", "") if isinstance(error, dict) else str(error)
-        kind = "ok" if ok else ("args" if message.startswith("Invalid tool input:") else "mcp")
+        kind = "ok" if ok else ("args" if message.startswith("Invalid tool input:") else "tool")
         name = call.get("name", "")
-        if name.startswith("searxng_"):
-            name = name[len("searxng_"):]
         result["trace"].append({
             "name": name, "arguments": call.get("input"), "ok": ok, "kind": kind,
             "result_chars": len(output), "result_head": output[:200],
             "status": call.get("status"), "provider_executed": call.get("executed"),
+            **({"search_provider": call["search_provider"]} if "search_provider" in call else {}),
         })
     return result
 

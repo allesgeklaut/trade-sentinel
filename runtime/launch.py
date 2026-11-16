@@ -1,7 +1,8 @@
 """Start an explicitly owned, isolated OpenCode server, never shared discovery.
 
-No live MCP is enabled by default. Used by the optional container and offline
-end-to-end tests; this script does not modify any global configuration.
+Research uses built-in keyless websearch/webfetch, never developer MCP. Used
+by the optional container and offline end-to-end tests; this script does not
+modify any global configuration.
 """
 
 import json
@@ -10,38 +11,81 @@ from pathlib import Path
 
 
 def configuration():
-    model = os.environ.get("SENTINEL_MODEL_ID", "qwen3.8-27b")
-    if not model or any(x in model.lower() for x in ("mistral", "exa")):
-        raise ValueError("Only the explicitly approved local model is permitted")
+    model = os.environ.get("SENTINEL_MODEL_ID", "deepseek-v4.1-flash-mistral")
+    if not model:
+        raise ValueError("SENTINEL_MODEL_ID must not be empty")
+    # The explicitly approved local aliases. The Mistral-hosted DeepSeek Flash
+    # default and the local Qwen rollbacks are operator-approved; anything with
+    # a mistral/exa route name outside this set stays unavailable.
+    approved = {"deepseek-v4.1-flash-mistral", "qwen3.8-27b",
+                "qwen3.8-27b-abliterated", "bolt"}
+    if model not in approved:
+        if any(x in model.lower() for x in ("mistral", "exa")):
+            raise ValueError("Only the explicitly approved local model is permitted")
+        # An explicit custom alias (isolated fixtures / operator override) is
+        # registered alongside the approved set.
+        approved.add(model)
     provider_url = os.environ["SENTINEL_LLM_URL"]
     if not provider_url.startswith(("http://", "https://")):
         raise ValueError("SENTINEL_LLM_URL must be an explicit HTTP(S) local proxy URL")
-    allowed = ["searxng_searxng_web_search", "searxng_web_url_read"]
+    allowed = ["websearch", "webfetch"]
     deny = {"action": "*", "resource": "*", "effect": "deny"}
+    # Thinking effort is the model VARIANT (#id). Explicit variants pin each
+    # route's real server vocabulary: the Mistral route rejects "medium" (takes
+    # none | low | high | xhigh | max) and llama-server takes low | medium |
+    # high | xhigh. Bolt disables thinking via its chat template instead.
+    def _effort_variants(values):
+        return [{"id": value, "settings": {"reasoningEffort": value}}
+                for value in values]
+
+    variant_map = {
+        "deepseek-v4.1-flash-mistral": _effort_variants(
+            ["none", "low", "high", "xhigh", "max"]),
+        "qwen3.8-27b": _effort_variants(["low", "medium", "high", "xhigh"]),
+        "qwen3.8-27b-abliterated": _effort_variants(
+            ["low", "medium", "high", "xhigh"]),
+        # A thinking model: only the explicit off-switch variant is offered.
+        "bolt": [{"id": "none", "body": {
+            "chat_template_kwargs": {"enable_thinking": False}}}],
+    }
     config = {
         "$schema": "https://opencode.ai/config.json",
         "model": f"sentinel-local/{model}",
         "default_agent": "trade-chat",
         "snapshots": False,
         "compaction": {"auto": False},
+        "websearch": {"provider": "random"},
         "plugins": [str(Path(__file__).parent / "plugin")],
         "providers": {
             "sentinel-local": {
-                "name": "Trade Sentinel approved local proxy",
+                "name": "Trade Sentinel LiteLLM proxy",
                 "env": ["SENTINEL_LLM_API_KEY"],
                 "package": "@opencode/ai/providers/openai-compatible",
                 "settings": {"baseURL": provider_url},
-                "models": {model: {"name": model, "modelID": model}},
+                "models": {
+                    alias: {
+                        "name": alias, "modelID": alias,
+                        "capabilities": {"tools": True},
+                        **({"variants": variant_map[alias]}
+                           if alias in variant_map else {}),
+                    } for alias in sorted(approved)
+                },
             },
         },
         "policies": [
             {"action": "provider.use", "resource": "*", "effect": "deny"},
             {"action": "provider.use", "resource": "sentinel-local", "effect": "allow"},
+            {"action": "websearch.use", "resource": "*", "effect": "deny"},
+            *({"action": "websearch.use", "resource": provider, "effect": "allow"}
+              for provider in ("exa", "tavily", "tinyfish")),
         ],
         "agents": {
             "trade-chat": {
                 "description": "trade-sentinel-runtime/1", "mode": "primary",
-                "system": "", "permissions": [deny],
+                "system": "", "permissions": [
+                    deny, *({"action": tool, "resource": "*", "effect": "allow"}
+                            for tool in allowed),
+                ],
             },
             "trade-research": {
                 "description": "trade-sentinel-runtime/1", "mode": "primary",
@@ -52,14 +96,9 @@ def configuration():
             },
         },
     }
-    # The shared search service includes paid Exa engines. Connecting it is a
-    # deliberate operator action, NEVER an installation or test default.
-    if os.environ.get("SENTINEL_MCP_ENABLE") == "1":
-        if os.environ.get("SENTINEL_RESEARCH_APPROVED") != "1":
-            raise ValueError("Research endpoint requires explicit approval")
-        config["mcp"] = {"servers": {"searxng": {
-            "type": "remote", "url": os.environ["SENTINEL_MCP_URL"],
-        }}}
+    # No search API keys or developer credentials are forwarded. The three
+    # allowlisted built-in providers implement keyless access in V2.3.0.
+    # Random selection is sticky per session, with native 429-only failover.
     return config
 
 
@@ -96,7 +135,7 @@ def main():
     os.chdir(workspace)
     os.execve(binary, [binary, "serve",
                       "--hostname", os.environ.get("SENTINEL_HOST", "127.0.0.1"),
-                      "--port", os.environ.get("SENTINEL_PORT", "4096")], env)
+                      "--port", os.environ.get("SENTINEL_PORT", "4097")], env)
 
 
 if __name__ == "__main__":

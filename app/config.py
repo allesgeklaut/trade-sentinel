@@ -55,10 +55,13 @@ class Settings(BaseSettings):
     # --- The shared searxng MCP tool server (the type-D material-news
     # agent, app/newsagent.py; docs/sell-news-agent-design-2026-11-01.md).
     # Base URL of the MCP (Streamable HTTP), e.g. "http://searxng-mcp:8808/mcp"
-    # on the stacks-shared docker network. Empty = the D step is disabled —
-    # the same convention as every integration.
+    # on the stacks-shared docker network. Legacy backends only; empty disables
+    # their D step. OpenCode uses its own explicit enable flag and built-in search.
     searxng_mcp_url: str = ""
     searxng_mcp_timeout_s: float = 30.0
+    # Enable manual/nightly type-D research on the selected OpenCode backend.
+    # No SearXNG URL is needed. Default off prevents activation by model selection.
+    opencode_research_enabled: bool = False
     # Where the nightly type-D shadow news scan (app/newsagent.py, wired
     # into monthly.run_monthly_cycle) writes its artifacts — the JSONL
     # consult log + the run artifact. The container is read-only except

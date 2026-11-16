@@ -132,6 +132,8 @@ def _configured_backends() -> list[dict[str, Any]]:
                  "api_key": api_key, "chat_template_kwargs": chat_kwargs}
         if btype == "opencode":
             entry["api_key_file"] = str(b.get("api_key_file") or "").strip()
+        if isinstance(b.get("reasoning_effort"), str):
+            entry["reasoning_effort"] = b["reasoning_effort"].strip().lower()
         out.append(entry)
     return out
 
@@ -239,6 +241,7 @@ async def select_backend(name: str, model: str | None = None) -> dict[str, Any]:
     if match is None:
         raise ValueError(f"unknown LLM backend: {name!r}")
     state = _load_state()
+    state["selected"] = name
     state["selected"] = name
     if model is not None:
         state.setdefault("models", {})
@@ -396,7 +399,7 @@ async def chat_stream(messages: list[dict[str, str]]):
                 # the live chat UI's wire (the chat endpoint + the sim
                 # chat), so the streaming variant must not regress it.
                 chat_kwargs = dict(backend.get("chat_template_kwargs") or {})
-                effort = str(settings.llm_reasoning_effort or "").strip().lower()
+                effort = str(backend.get("reasoning_effort", settings.llm_reasoning_effort) or "").strip().lower()
                 if chat_kwargs:
                     if effort in ("low", "medium", "high", "xhigh"):
                         chat_kwargs["thinking_budget"] = {
@@ -545,7 +548,7 @@ async def _post_chat(
             # server supports and the server validates it (all probe-
             # verified 2026-10-31).
             chat_kwargs = dict(backend.get("chat_template_kwargs") or {})
-            effort = str(settings.llm_reasoning_effort or "").strip().lower()
+            effort = str(backend.get("reasoning_effort", settings.llm_reasoning_effort) or "").strip().lower()
             if chat_kwargs:
                 if effort in ("low", "medium", "high", "xhigh"):
                     chat_kwargs["thinking_budget"] = {

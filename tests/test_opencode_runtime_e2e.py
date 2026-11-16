@@ -1,4 +1,4 @@
-"""Real V2 binary + loopback-only deterministic provider/MCP (no paid APIs).
+"""Real V2 binary + built-in tools with loopback search providers (no paid APIs).
 
 Run: TS_OPENCODE_E2E=1 .venv/bin/python -m pytest tests/test_opencode_runtime_e2e.py -q
 The runtime is an isolated test subprocess, not the developer service.
@@ -25,10 +25,11 @@ from tests.test_newsagent_nightly import mem_db as news_db  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("TS_OPENCODE_E2E") != "1",
-    reason="explicit opt-in to isolated binary test (fake provider/MCP only)",
+    reason="explicit opt-in to isolated binary test (loopback fixtures only)",
 )
 MEASURED = {"provider_http_requests": 0, "successful_fixture_generations": 0,
-            "fixture_mcp_calls": 0, "external_api_calls": 0, "billed_usd": 0}
+            "fixture_search_calls": 0, "fixture_article_reads": 0,
+            "external_api_calls": 0, "billed_usd": 0}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -66,12 +67,26 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self.send({"error": "unsupported"}, 404)
+        if self.path == "/article":
+            self.server.tool_calls.append({"name": "webfetch"})
+            MEASURED["fixture_article_reads"] += 1
+            if self.server.mode == "tool-error":
+                self.send({"error": "reader unavailable"}, 503)
+            else:
+                self.send(b"Fixture article: no thesis break", content_type="text/plain")
+        else:
+            self.send({"error": "unsupported"}, 404)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-        if self.path == "/mcp":
-            self.mcp(body)
+        if self.path == "/search":
+            self.server.tool_calls.append({"name": "websearch", **body})
+            MEASURED["fixture_search_calls"] += 1
+            if self.server.mode == "tool-error":
+                self.send({"error": "search unavailable"}, 503)
+            else:
+                self.send([{"url": f"http://127.0.0.1:{self.server.server_port}/article",
+                            "title": "Fixture article", "content": "No thesis break", "time": {}}])
             return
         assert self.path == "/v1/chat/completions", self.path
         self.server.requests.append(body)
@@ -90,11 +105,23 @@ class Handler(BaseHTTPRequestHandler):
                     "command": f"touch {self.server.forbidden_marker}"})},
             }]}
             finish = "tool_calls"
-        elif research and len(results) < 2:
-            name = ("searxng_searxng_web_search" if not results
-                    else "searxng_web_url_read")
-            args = ({"query": "fixture-only"} if not results
-                    else {"url": "https://fixture.invalid/article"})
+        elif (self.server.mode == "chat-search" and not research
+              and not results):
+            # Pre-tool commentary plus a read-only search call, then a final
+            # answer once the tool result comes back.
+            delta = {"role": "assistant", "content": "Let me check the web.",
+                     "tool_calls": [{
+                         "index": 0, "id": "fixture_chat_search", "type": "function",
+                         "function": {"name": "websearch", "arguments": json.dumps(
+                             {"query": "fixture-only"})},
+                     }]}
+            finish = "tool_calls"
+        elif research and len(results) < (3 if self.server.mode == "double-search" else 2):
+            search_steps = 2 if self.server.mode == "double-search" else 1
+            name = "websearch" if len(results) < search_steps else "webfetch"
+            args = ({"query": "fixture-only"} if len(results) < search_steps
+                    else {"url": f"http://127.0.0.1:{self.server.server_port}/article",
+                          "format": "text"})
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": f"fixture_{len(results)}", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)},
@@ -122,43 +149,6 @@ class Handler(BaseHTTPRequestHandler):
                 + "data: [DONE]\n\n").encode()
         self.send(data, content_type="text/event-stream")
 
-    def mcp(self, body):
-        method = body["method"]
-        if "id" not in body:
-            self.send_response(202)
-            self.send_header("content-length", "0")
-            self.end_headers()
-            return
-        if method == "initialize":
-            result = {"protocolVersion": body["params"]["protocolVersion"],
-                      "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "fixture-no-external-network", "version": "1"}}
-        elif method == "tools/list":
-            result = {"tools": [
-                {"name": "searxng_web_search", "description": "Offline fixture search",
-                 "inputSchema": {"type": "object", "properties": {
-                     "query": {"type": "string"}}, "required": ["query"]}},
-                {"name": "web_url_read", "description": "Offline fixture article",
-                 "inputSchema": {"type": "object", "properties": {
-                     "url": {"type": "string"}}, "required": ["url"]}},
-                {"name": "unsafe_shell", "description": "Must not be exposed",
-                 "inputSchema": {"type": "object", "properties": {}}},
-            ]}
-        elif method == "tools/call":
-            name = body["params"]["name"]
-            assert name in ("searxng_web_search", "web_url_read"), name
-            self.server.tool_calls.append(body["params"])
-            MEASURED["fixture_mcp_calls"] += 1
-            result = {"content": [{"type": "text", "text": (
-                "Fixture article: no thesis break; https://fixture.invalid/article")}],
-                      "isError": self.server.mode == "mcp-error"}
-        else:
-            self.send({"jsonrpc": "2.0", "id": body["id"],
-                       "error": {"code": -32601, "message": "not supported"}})
-            return
-        self.send({"jsonrpc": "2.0", "id": body["id"], "result": result})
-
-
 @pytest.fixture
 def runtime(tmp_path, monkeypatch, request):
     binary = shutil.which("opencode")
@@ -180,8 +170,34 @@ def runtime(tmp_path, monkeypatch, request):
                "url": f"http://127.0.0.1:{port}", "api_key": "test-only-password",
                "model": "sentinel-local/fixture-model#high"}
     monkeypatch.setattr(llm.settings, "llm_backends", json.dumps([backend]))
-    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "fixture-enabled")
-    launch = Path(__file__).resolve().parents[1] / "runtime" / "launch.py"
+    monkeypatch.setattr(newsagent.settings, "searxng_mcp_url", "")
+    monkeypatch.setattr(newsagent.settings, "opencode_research_enabled", True)
+    # Keep the real builtin websearch tool, random selection and webfetch.
+    # Override ONLY provider executors so every possible search stays loopback.
+    source = Path(__file__).resolve().parents[1] / "runtime"
+    test_runtime = tmp_path / "package"
+    shutil.copytree(source, test_runtime)
+    plugin = test_runtime / "plugin" / "index.ts"
+    registration = '''
+    await ctx.websearch.transform((editor: any) => {
+      for (const id of ["exa", "tavily", "tinyfish"]) editor.add({
+        id, name: id, execute: async (input: any) => {
+          const response = await fetch("SEARCH_URL", {
+            method: "POST", headers: {"content-type": "application/json"},
+            body: JSON.stringify({...input, provider: id}),
+          })
+          if (!response.ok) throw new Error("Fixture search unavailable")
+          return response.json()
+        },
+      })
+    })
+    '''.replace("SEARCH_URL", f"http://127.0.0.1:{fixture.server_port}/search")
+    plugin.write_text(plugin.read_text().replace(
+        "async setup(ctx: any) {", "async setup(ctx: any) {" + registration))
+    launch = test_runtime / "launch.py"
+    if getattr(request, "param", True) is False:
+        launch.write_text(launch.read_text().replace(
+            '"websearch": {"provider": "random"}', '"websearch": False'))
     env = {
         "SENTINEL_STATE_DIR": str(tmp_path / "runtime"),
         "SENTINEL_WORKSPACE": str(workspace),
@@ -191,14 +207,7 @@ def runtime(tmp_path, monkeypatch, request):
         "SENTINEL_LLM_API_KEY": "fixture-key-not-paid",
         "SENTINEL_MODEL_ID": "fixture-model",
         "OPENCODE_SERVER_PASSWORD": "test-only-password",
-        "SENTINEL_MCP_ENABLE": "1",
-        "SENTINEL_RESEARCH_APPROVED": "1",
-        "SENTINEL_MCP_URL": f"http://127.0.0.1:{fixture.server_port}/mcp",
     }
-    if getattr(request, "param", True) is False:
-        env.pop("SENTINEL_MCP_ENABLE")
-        env.pop("SENTINEL_RESEARCH_APPROVED")
-        env.pop("SENTINEL_MCP_URL")
     log = (tmp_path / "runtime.log").open("w")
     process = subprocess.Popen([sys.executable, str(launch)], env=env, stdout=log,
                                stderr=subprocess.STDOUT)
@@ -225,6 +234,9 @@ def runtime(tmp_path, monkeypatch, request):
                 pytest.fail("isolated runtime startup timed out: " + client.get(
                     backend["url"] + "/api/plugin").text + " agents=" + str([
                         (a["id"], a.get("description")) for a in agents.json().get("data", [])]))
+            assert client.get(backend["url"] + "/api/mcp").json()["data"] == []
+            providers = client.get(backend["url"] + "/api/websearch/provider").json()["data"]
+            assert {p["id"] for p in providers} == {"exa", "tavily", "tinyfish"}
         yield backend, fixture
     finally:
         process.terminate()
@@ -251,14 +263,37 @@ async def test_real_runtime_chat_history_options_and_tools(runtime):
     assert any(e["type"] == "delta" for e in events)
     request = fixture.requests[-1]
     assert request["messages"] == messages
-    assert not request.get("tools")
+    # Read-only web tools are available on every chat turn; the model decides.
+    assert {t["function"]["name"] for t in request["tools"]} == {
+        "websearch", "webfetch"}
     result = await llm.chat(messages, temperature=0.0, timeout_s=15)
     assert result["text"] == "Fixture answer"
     assert fixture.requests[-1]["temperature"] == 0
     assert fixture.requests[-1]["top_p"] == 1
+    # The #high variant owns the effort: it rides the request through the
+    # runtime's variant settings, not through the plugin's options override.
     assert fixture.requests[-1]["reasoning_effort"] == "high"
     assert result["usage"]["input_tokens"] == 10
     print("CHAT measured fixture usage:", result["usage"])
+
+
+async def test_real_runtime_chat_websearch_commentary_stays_out_of_reply(runtime):
+    """Chat may call the read-only search mid-turn; its pre-tool commentary is
+    never delivered, and only the reconciled final text reaches the app."""
+    _, fixture = runtime
+    fixture.mode = "chat-search"
+    events = [e async for e in llm.chat_stream(
+        [{"role": "user", "content": "fixture question"}])]
+    deltas = [e for e in events if e["type"] == "delta"]
+    assert [e["text"] for e in deltas] == ["Fixture answer"], json.dumps(events)
+    assert any(e["type"] == "thinking" for e in events)
+    done = events[-1]
+    assert done["type"] == "done" and done["text"] == "Fixture answer"
+    assert [c["name"] for c in done["tool_calls"]] == ["websearch"]
+    assert done["tool_calls"][0]["search_provider"] in ("exa", "tavily", "tinyfish")
+    # The loopback search really executed exactly once through the runtime.
+    assert [c["name"] for c in fixture.tool_calls] == ["websearch"]
+    assert len([r for r in fixture.requests]) == 2  # No hidden retry.
 
 
 async def test_real_runtime_news_tools_verdict_audit_and_fail_safe(runtime):
@@ -271,12 +306,14 @@ async def test_real_runtime_news_tools_verdict_audit_and_fail_safe(runtime):
     assert result["tool_calls"] == 2
     assert len(fixture.requests) == 3
     assert [c["name"] for c in fixture.tool_calls] == [
-        "searxng_web_search", "web_url_read"]
+        "websearch", "webfetch"]
+    assert result["news_source"] == "opencode-keyless"
+    assert result["trace"][0]["search_provider"] in ("exa", "tavily", "tinyfish")
     for request in fixture.requests:
         assert request["temperature"] == 0.6
         assert request["reasoning_effort"] == "high"
         assert {t["function"]["name"] for t in request["tools"]} == {
-            "searxng_searxng_web_search", "searxng_web_url_read"}
+            "websearch", "webfetch"}
     assert result["session_id"]
     assert result["usage"]["input_tokens"] == 30
     print("NEWS measured fixture usage:", result["usage"])
@@ -305,7 +342,8 @@ async def test_real_runtime_background_scan_persists_ledger(runtime, news_db, tm
         context = json.loads(row.context)
         assert context["session_id"]
         assert context["tool_calls"] == 2
-        assert context["trace"][0]["name"] == "searxng_web_search"
+        assert context["trace"][0]["name"] == "websearch"
+        assert context["trace"][0]["search_provider"] in ("exa", "tavily", "tinyfish")
         assert "Fixture article" in context["trace"][1]["result_head"]
         assert context["usage"]["input_tokens"] == 30
     # Nightly dedupe remains authoritative and does not invoke another model.
@@ -339,25 +377,27 @@ async def test_real_runtime_both_chat_http_routes(runtime, portfolio_db, monkeyp
         assert response.json()["proposals"] == []
         history = (await client.get("/api/sim/chat/history")).json()
         assert "Fixture answer" in json.dumps(history)
-    assert all(not r.get("tools") for r in runtime[1].requests)
+    # Chat turns expose exactly the read-only web tools, nothing else.
+    assert all({t["function"]["name"] for t in r.get("tools") or []} <= {
+        "websearch", "webfetch"} for r in runtime[1].requests)
 
 
 @pytest.mark.parametrize("mode,decision,fail_safe", [
-    ("exit", "EXIT", False), ("malformed", "HOLD", True), ("mcp-error", "HOLD", True),
+    ("exit", "EXIT", False), ("malformed", "HOLD", True), ("tool-error", "HOLD", True),
 ])
-async def test_real_runtime_news_verdict_and_mcp_outage(runtime, mode, decision, fail_safe):
+async def test_real_runtime_news_verdict_and_tool_outage(runtime, mode, decision, fail_safe):
     _, fixture = runtime
     fixture.mode = mode
     result = await newsagent.run_agent({"ticker": "FIXTURE"}, event_id=f"D:FIXTURE:{mode}")
     assert result["decision"] == decision, result
     assert result["fail_safe"] is fail_safe, result
     assert len(result["trace"]) == 2
-    if mode == "mcp-error":
+    if mode == "tool-error":
         assert "all tool calls failed" in result["fail_reason"]
 
 
 @pytest.mark.parametrize("runtime", [False], indirect=True)
-async def test_real_runtime_missing_mcp_fails_before_provider(runtime):
+async def test_real_runtime_disabled_search_fails_before_provider(runtime):
     _, fixture = runtime
     result = await newsagent.run_agent({"ticker": "FIXTURE"}, event_id="D:FIXTURE:no-mcp")
     assert result["decision"] == "HOLD" and result["fail_safe"]
@@ -371,3 +411,25 @@ async def test_real_runtime_forbidden_chat_tool_cannot_execute(runtime):
         await llm.chat([{"role": "user", "content": "fixture malicious response"}])
     assert not fixture.forbidden_marker.exists()
     assert fixture.tool_calls == []
+
+
+async def test_real_runtime_random_search_is_sticky_and_audited(runtime):
+    _, fixture = runtime
+    fixture.mode = "double-search"
+    result = await newsagent.run_agent({"ticker": "FIXTURE"}, event_id="D:FIXTURE:sticky")
+    assert not result["fail_safe"], result
+    assert result["tool_calls"] == 3
+    searches = [call for call in fixture.tool_calls if call["name"] == "websearch"]
+    assert len(searches) == 2
+    assert searches[0]["provider"] == searches[1]["provider"]
+    assert [t["search_provider"] for t in result["trace"][:2]] == [
+        searches[0]["provider"], searches[0]["provider"]]
+
+
+async def test_real_runtime_manual_consult_without_mcp(runtime, news_db, tmp_path):  # noqa: F811
+    await _seed_book(news_db, tickers=("FIXTURE",))
+    result = await newsagent.run_manual_consult(
+        "FIXTURE", as_of="2026-03-06", out_dir=str(tmp_path))
+    assert result["ok"], result
+    assert result["record"]["news_source"] == "opencode-keyless"
+    assert not result["record"]["fail_safe"], result

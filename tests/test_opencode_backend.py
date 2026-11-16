@@ -660,7 +660,7 @@ async def test_chat_uses_final_transcript_and_cleans_up(monkeypatch):
         "reasoning_tokens": 2.0,
         "cache_read_tokens": 1.0,
         "cache_write_tokens": 0.0,
-        "total_tokens": 42.0,
+        "total_tokens": 45.0,
         "cost_usd": 0.03,
     }
     assert "error" not in result
@@ -678,7 +678,9 @@ async def test_chat_uses_final_transcript_and_cleans_up(monkeypatch):
     metadata = prompt_body["metadata"][ob.TRADE_SENTINEL_METADATA_KEY]
     assert metadata["messages"] == MESSAGES
     assert metadata["temperature"] == 0.2
-    assert metadata["reasoning_effort"] == "high"
+    # The selected #high variant owns its reasoning options natively; no
+    # explicit effort rides the wire (the plugin would override the variant).
+    assert metadata["reasoning_effort"] is None
 
     pairs = _pairs(runtime)
     assert pairs.index(("GET", "/api/event")) < pairs.index(
@@ -696,7 +698,10 @@ async def test_chat_uses_final_transcript_and_cleans_up(monkeypatch):
     _assert_cleanup(runtime)
 
 
-async def test_chat_stream_recovers_durable_suffix_before_done(monkeypatch):
+async def test_chat_stream_delivers_only_reconciled_final_text(monkeypatch):
+    """A tool step's commentary ("FIN") is never delivered; the durable final
+    text arrives as the single delta, so app-side delta accumulation and
+    done-based history see the same complete text."""
     pages = _messages_pages()
     pages[0][1]["content"] = []
     pages[0][1]["finish"] = "stop"
@@ -704,22 +709,111 @@ async def test_chat_stream_recovers_durable_suffix_before_done(monkeypatch):
 
     events = [event async for event in ob.chat_stream(backend(), MESSAGES)]
 
-    assert [event["type"] for event in events] == ["thinking", "delta", "delta", "done"]
-    assert events[0] == {"type": "thinking"}  # Reasoning is not streamed to the UI.
-    assert events[1]["text"] == "FIN"
-    assert events[2]["text"] == "AL"  # Recovered durable suffix reaches app history.
-    assert events[3]["text"] == "FINAL"
-    assert events[3]["tool_calls"] == []
-    assert events[3]["usage"]["total_tokens"] == 42.0
+    deltas = [event for event in events if event["type"] == "delta"]
+    assert [event["text"] for event in deltas] == ["FINAL"]
+    assert any(event["type"] == "thinking" for event in events)
+    done = events[-1]
+    assert done["type"] == "done" and done["text"] == "FINAL"
+    assert done["tool_calls"] == []
+    assert done["usage"]["total_tokens"] == 45.0
+
+
+def test_reasoning_effort_variant_owns_effort():
+    # A selected variant applies its reasoning options natively; no explicit
+    # effort rides the wire (it would override the variant).
+    ref = ob._parse_model_ref("sentinel-local/alpha#high")
+    assert ob._reasoning_effort({"reasoning_effort": "low"}, ref) is None
+    # Without a variant the backend field wins, then the env knob.
+    plain = ob._parse_model_ref("sentinel-local/beta")
+    assert ob._reasoning_effort({"reasoning_effort": "low"}, plain) == "low"
+    assert ob._reasoning_effort({"reasoning_effort": None}, plain) == "high"
+
+
+def _chat_tool_pages(tool: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    pages = _messages_pages()
+    pages[0][1]["content"] = [tool]
+    pages[0][1]["finish"] = "tool-calls"
+    return pages
+
+
+def _websearch_tool() -> dict[str, Any]:
+    return {
+        "type": "tool",
+        "id": "tool-search",
+        "name": "websearch",
+        "executed": False,
+        "state": {
+            "status": "completed",
+            "input": {"query": "fixture"},
+            "content": [{"type": "text", "text": "result"}],
+            "metadata": {"provider": "exa"},
+        },
+        "time": {"created": 3},
+    }
+
+
+async def test_chat_websearch_tool_is_audited_not_delivered(monkeypatch):
+    install(monkeypatch, FakeRuntime(messages_pages=_chat_tool_pages(_websearch_tool())))
+
+    result = await ob.chat(backend(), MESSAGES)
+
+    # The reply is the reconciled final text only; the read-only tool call is
+    # part of the native audit, never of the user-visible answer.
+    assert result["text"] == "FINAL"
+    assert [call["name"] for call in result["tool_calls"]] == ["websearch"]
+    assert result["tool_calls"][0]["search_provider"] == "exa"
+    assert result["turns"] == 2
+
+
+async def test_chat_forbidden_tool_call_fails_closed(monkeypatch):
+    tool = _websearch_tool()
+    tool["name"] = "shell"
+    runtime = install(monkeypatch, FakeRuntime(messages_pages=_chat_tool_pages(tool)))
+
+    with pytest.raises(ob.OpenCodeBackendError, match="forbidden"):
+        await ob.chat(backend(), MESSAGES)
+    _assert_cleanup(runtime)
+
+
+async def test_chat_unfinished_tool_call_fails_closed(monkeypatch):
+    tool = _websearch_tool()
+    tool["state"]["status"] = "running"
+    runtime = install(monkeypatch, FakeRuntime(messages_pages=_chat_tool_pages(tool)))
+
+    with pytest.raises(ob.OpenCodeBackendError, match="unfinished tool call"):
+        await ob.chat(backend(), MESSAGES)
+    _assert_cleanup(runtime)
+
+
+def test_usage_total_includes_reasoning_and_cached_input():
+    # Real LiteLLM/Qwen follow-up:112 prompt(74cached)+44completion(34reasoning).
+    usage = ob._normalize_usage(
+        {"input": 38, "output": 10, "reasoning": 34,
+         "cache_read": 74, "cache_write": 0}, 0)
+    assert usage["total_tokens"] == 156
+
+
+def test_tool_provider_metadata_is_preserved():
+    tool = ob._normalize_tool_call({
+        "id": "search-1", "name": "websearch",
+        "state": {"status": "completed", "input": {"query": "test"},
+                  "content": [{"type": "text", "text": "result"}],
+                  "metadata": {"provider": "exa"}},
+    })
+    assert tool["search_provider"] == "exa"
 
 
 async def test_chat_stream_conflicting_durable_text_fails_closed(monkeypatch):
+    """The FINAL step's streamed text disagreeing with the durable reply is a
+    protocol failure: no done, an error terminal event, partial text kept."""
     pages = _messages_pages()
     pages[0][1]["content"] = []
     pages[0][1]["finish"] = "stop"
     events = _events()
     for event_type, data in events:
-        if event_type == "session.text.delta":
+        # The final step (msg_a2) streams text the durable transcript contradicts.
+        if event_type == "session.text.delta" and data.get("assistantMessageID") == "msg_a1":
+            data["assistantMessageID"] = "msg_a2"
             data["delta"] = "contradictory"
     runtime = install(monkeypatch, FakeRuntime(messages_pages=pages, events=events))
     received = [event async for event in ob.chat_stream(backend(), MESSAGES)]
@@ -785,7 +879,9 @@ async def test_eof_before_terminal_event_is_error_not_done(monkeypatch):
 
     events_out = [event async for event in ob.chat_stream(backend(), MESSAGES)]
 
-    assert [event["type"] for event in events_out] == ["delta", "error"]
+    # Chat text is buffered until reconciliation, so the interrupted delta
+    # surfaces as a keepalive, never as delivered reply text.
+    assert [event["type"] for event in events_out] == ["thinking", "error"]
     assert events_out[-1]["text"] == "partial"
     assert "SSE stream ended before a terminal" in events_out[-1]["error"]
     _assert_cleanup(runtime)
@@ -954,9 +1050,10 @@ async def test_run_research_returns_native_tool_audit_and_usage(monkeypatch):
     assert result["usage"]["cost_usd"] == 0.03
     assert result["session_id"] == "ses_test"
     assert runtime.session_bodies[0]["agent"] == ob.RESEARCH_AGENT
+    # Variant #high owns the reasoning options; nothing rides the wire.
     assert runtime.prompt_bodies[0]["metadata"][ob.TRADE_SENTINEL_METADATA_KEY][
         "reasoning_effort"
-    ] == "high"
+    ] is None
     _assert_cleanup(runtime)
 
 

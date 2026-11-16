@@ -55,6 +55,7 @@ _SETTINGS_RESET_FIELDS = (
     # leak class for the type-D news agent's MCP enable check
     # (app/newsagent.py); tests set their own value when they exercise it.
     "searxng_mcp_url",
+    "opencode_research_enabled",
     # Ambient .env: a real secret key (code default ""). Under
     # MARKET_DATA_PROVIDER=auto a set key silently selects twelvedata in
     # market.provider(); tests that exercise the provider selection set

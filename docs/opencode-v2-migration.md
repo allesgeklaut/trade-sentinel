@@ -18,11 +18,15 @@ runtime plugin preserves role boundaries and generation settings.
 Activation is explicit and **not a deployment performed by this change**:
 
 1. Provision and verify the isolated runtime, with dedicated authentication.
-2. Add an `opencode` entry first in `LLM_BACKENDS` (see `.env.example`) and keep
-   the existing backend entry for rollback.
+2. New setups: `.env.example` now ships the OpenCode entry first with
+   `sentinel-local/deepseek-v4.1-flash-mistral#low` (thinking effort = the
+   `#variant`, switchable in the dashboard) plus a local-Qwen rollback entry.
+   Existing deployments keep their configured backends and persisted
+   selection.
 3. Select OpenCode in the dashboard or `POST /api/llm/select`. An existing
    persisted backend selection is deliberately respected.
-4. Verify both chat routes and one manual research consult before enabling
+4. Set `OPENCODE_RESEARCH_ENABLED=true` for native research (no SearXNG MCP URL).
+   Verify both chat routes and one manual research consult before enabling
    scheduled usage. Use an isolated database, never the live paper books.
 
 Rollback: select the retained backend explicitly. Transport failure never
@@ -40,7 +44,7 @@ are part of this migration.
 | Background/manual news D (`newsagent.py`) | Native restricted OpenCode research loop; final output passes through the existing verdict parser and record builder. Tool trace/outage behavior remains app-owned. |
 | Sell shadow CLI (`sellreview.py`) | Same non-streaming wire and generation settings; no separate backend or hidden fallback. |
 | Replay/probe CLI (`optimize.py`) | Same `llm.chat` entry point; selecting OpenCode affects these callers too. These are not invoked as paid migration evaluations. |
-| Backend/model labels and dashboard | `provider/model#variant` identifiers; existing persisted selection and rollback remain available. |
+| Backend/model labels and dashboard | `provider/model#variant` identifiers (the variant is the thinking effort); existing persisted selection and rollback remain available. |
 
 Direct SearXNG context fetching (`news.py`) is not an LLM caller and is
 unchanged. Native `llm.chat(tools=...)` is rejected on OpenCode rather than
@@ -50,8 +54,13 @@ remain supported.
 
 ## Safety and audit boundaries
 
-- Chat has no runtime tools. It can produce proposals, not execute trades.
-- Research has only explicitly allowed read-only search/article MCP tools.
+- Chat exposes only the runtime's read-only `websearch`/`webfetch`. It can
+  produce proposals, not execute trades.
+- Research has only built-in `websearch`/`webfetch` with random keyless
+  Exa/Tavily/TinyFish selection; no MCP is required.
+- Chat exposes the same read-only pair on every turn; commentary before a
+  tool call is never delivered and a non-read-only chat tool call fails
+  closed. Proposal confirmation and deterministic risk checks are unchanged.
   No filesystem, shell, editing, subagents, developer MCP servers, or skills.
 - Model/transport/permission/protocol errors fail closed. News failures become
   HOLD fail-safe consults through the existing parser/record contract.
@@ -62,10 +71,10 @@ remain supported.
   the prompt and reconciles persisted assistant messages before completion.
 - There is no automatic paid-provider failover.
 
-The user has **not authorized Exa API calls or expensive Mistral calls through
-OpenCode**. Migration checks must use fake provider/MCP servers, or a separately
-approved local route. The existing SearXNG defaults include Exa, so even a
-single search against that service is not a safe unpaid smoke test.
+The user authorized small live local-Qwen and built-in keyless search checks,
+not keyed Exa API evaluations or expensive Mistral calls. Automated tests use
+loopback fixtures only. The runtime excludes search API keys; legacy SearXNG
+defaults can include keyed Exa and are not used by native research.
 
 ## Official sources consulted
 
@@ -79,3 +88,7 @@ experimental and should be revalidated when upgrading the pinned runtime.
 - https://opencode.ai/docs/config — config discovery and precedence
 - https://opencode.ai/docs/build/plugins/server — context and tool transforms
 - https://opencode.ai/docs/cli — private server vs shared developer service
+- https://opencode.ai/docs/websearch — random selection and 429 failover
+- https://github.com/anomalyco/opencode/tree/v2.3.0/packages/core/src/plugin/websearch —
+  pinned Exa/Tavily/TinyFish keyless implementations (documentation lists key
+  variables, but only labels TinyFish's optional; the source confirms all three).

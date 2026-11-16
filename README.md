@@ -193,9 +193,16 @@ docker compose exec trade-sentinel /app/.venv/bin/python -m app.optimize llm-ben
 
 **OpenCode V2 primary integration:** use `type: "opencode"` with the dedicated,
 restricted runtime described in [the migration guide](docs/opencode-v2-migration.md).
-It serves streaming chats and native news research; retain an `openai`/`ollama`
+It is the shipped default for new setups (`sentinel-local/deepseek-v4.1-flash-mistral#low`;
+the `#variant` is the thinking effort, switchable in the dashboard). It serves
+streaming chats and native news research; retain an `openai`/`ollama`
 entry for explicit rollback. Never use the developer OpenCode service.
-Activation is opt-in; this branch does not change a running deployment.
+Chat and research both offer the runtime's built-in keyless websearch
+(random Exa/Tavily/TinyFish) and webfetch on every turn — read-only, the model
+decides when to search; no SearXNG MCP is required. Scheduled native research
+additionally needs `OPENCODE_RESEARCH_ENABLED=true`; legacy backends keep
+their MCP configuration. Activation is opt-in; this branch does not change a
+running deployment.
 
 The dashboard's AI chat, the sim bot's LLM reasoning, and the LLM benchmark all talk to whichever backend is active. You can switch models at runtime from the **dropdown in the top-right of the dashboard** — no restart needed, and the choice persists in the `/data` volume.
 
