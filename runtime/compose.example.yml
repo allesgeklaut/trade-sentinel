@@ -1,0 +1,36 @@
+# Optional standalone runtime only. NOT part of the deployment compose file.
+# Build from repo root: docker build -f runtime/Dockerfile -t trade-opencode:2.3.0 .
+services:
+  trade-opencode:
+    image: trade-opencode:2.3.0
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SENTINEL_HOST: "0.0.0.0"
+      SENTINEL_LLM_URL: "${SENTINEL_LLM_URL:?approved local proxy URL required}"
+      SENTINEL_MODEL_ID: "qwen3.8-27b"
+      SENTINEL_LLM_API_KEY: "${SENTINEL_LLM_API_KEY:?dedicated restricted proxy key required}"
+      SENTINEL_PASSWORD_FILE: "/run/secrets/runtime-password"
+      # No MCP connection by default; research fails safe until approved.
+    secrets: [runtime-password]
+    volumes: ["runtime-state:/state"]
+    tmpfs: ["/workspace:uid=10001,gid=10001", "/tmp:uid=10001,gid=10001"]
+    # Connect the app over a private network; no public or host port.
+    networks: [trade-llm]
+    pids_limit: 128
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "python", "/runtime/healthcheck.py"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+secrets:
+  runtime-password:
+    file: "${SENTINEL_PASSWORD_FILE:?dedicated password file required}"
+volumes:
+  runtime-state:
+networks:
+  trade-llm:
+    internal: true

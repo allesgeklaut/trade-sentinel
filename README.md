@@ -191,6 +191,12 @@ docker compose exec trade-sentinel /app/.venv/bin/python -m app.optimize llm-ben
 
 ## LLM backends (model switching)
 
+**OpenCode V2 primary integration:** use `type: "opencode"` with the dedicated,
+restricted runtime described in [the migration guide](docs/opencode-v2-migration.md).
+It serves streaming chats and native news research; retain an `openai`/`ollama`
+entry for explicit rollback. Never use the developer OpenCode service.
+Activation is opt-in; this branch does not change a running deployment.
+
 The dashboard's AI chat, the sim bot's LLM reasoning, and the LLM benchmark all talk to whichever backend is active. You can switch models at runtime from the **dropdown in the top-right of the dashboard** — no restart needed, and the choice persists in the `/data` volume.
 
 ```dotenv
@@ -201,6 +207,8 @@ LLM_BACKENDS=[{"name":"llama-server","type":"openai","url":"http://your-server-i
 Always point `type: "openai"` backends at the **LiteLLM proxy** (port `:4000` here), never at a direct llama-server port: the proxy cold-starts the on-demand GPU model containers, so a direct URL only answers while its container happens to be up — the rest of the time every dashboard open logs `Model discovery failed` and any consult would fail.
 
 - `type: "openai"` — OpenAI-compatible `/v1/chat/completions`; works with llama.cpp **llama-server**, vLLM, LiteLLM, etc.
+- `type: "opencode"` — restricted V2 session/events API; model IDs are
+  `provider/model#variant`, and authentication uses a dedicated runtime password.
 - `type: "ollama"` — Ollama's native `/api/chat`.
 - The dropdown lists every model each backend reports; selecting one switches backend + model on the spot.
 - Without `LLM_BACKENDS`, the legacy `OLLAMA_URL` / `OLLAMA_MODEL` pair is used as a single backend.

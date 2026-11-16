@@ -1,9 +1,10 @@
 """Multi-backend LLM client for Trade Sentinel.
 
-Supports two wire protocols, both discovered and selectable at runtime:
+Supports three wire protocols, all discovered and selectable at runtime:
 
 - ``ollama`` — Ollama's native ``/api/chat`` (also used for model listing via
   ``/api/tags``).
+- ``opencode`` — dedicated restricted OpenCode V2 session/events API.
 - ``openai``  — OpenAI-compatible ``/v1/chat/completions`` (used by
   llama.cpp's ``llama-server``, vLLM, LiteLLM, OpenAI itself, ...).
 
@@ -120,15 +121,18 @@ def _configured_backends() -> list[dict[str, Any]]:
         # LiteLLM proxy -> Mistral), so it is only sent when declared.
         ctk = b.get("chat_template_kwargs")
         chat_kwargs = dict(ctk) if isinstance(ctk, dict) else {}
-        if btype not in ("ollama", "openai") or not url or not name:
+        if btype not in ("ollama", "openai", "opencode") or not url or not name:
             # Redacted on purpose: a malformed entry may carry an inline
             # api_key — the key must NEVER reach the logs (the app's own
             # invariant, pinned by test).
             logger.warning("Skipping invalid LLM backend entry: %r",
                            {k: v for k, v in b.items() if k != "api_key"})
             continue
-        out.append({"name": name, "type": btype, "url": url, "model": model,
-                    "api_key": api_key, "chat_template_kwargs": chat_kwargs})
+        entry = {"name": name, "type": btype, "url": url, "model": model,
+                 "api_key": api_key, "chat_template_kwargs": chat_kwargs}
+        if btype == "opencode":
+            entry["api_key_file"] = str(b.get("api_key_file") or "").strip()
+        out.append(entry)
     return out
 
 
@@ -181,6 +185,9 @@ async def list_backends() -> list[dict[str, Any]]:
 
 
 async def _fetch_models(b: dict[str, Any]) -> list[str]:
+    if b["type"] == "opencode":
+        from .opencode_backend import fetch_models
+        return await fetch_models(b)
     timeout = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=5.0)
     headers = _auth_headers(b)
     async with httpx.AsyncClient(timeout=timeout) as client:
@@ -277,6 +284,10 @@ async def chat(messages: list[dict[str, Any]], *,
             "reasoning": "",
             "tool_calls": [],
         }
+    if backend["type"] == "opencode":
+        from .opencode_backend import chat as opencode_chat
+        return await opencode_chat(
+            backend, messages, temperature=temperature, timeout_s=timeout_s, tools=tools)
     text, reasoning, model, tool_calls = await _post_chat(
         backend, messages, temperature=temperature, timeout_s=timeout_s,
         tools=tools)
@@ -306,6 +317,17 @@ async def chat_stream(messages: list[dict[str, str]]):
     backend = await current_backend()
     if not backend:
         yield {"type": "error", "text": "No LLM backend configured"}
+        return
+    if backend["type"] == "opencode":
+        from .opencode_backend import chat_stream as opencode_stream
+        async for event in opencode_stream(backend, messages):
+            if event.get("type") == "error":
+                # The application/UI error contract uses `text` for the
+                # diagnostic; the native adapter keeps partial content there.
+                event = {**event, "partial_text": event.get("text", ""),
+                         "text": event.get("error") or event.get("text")
+                         or "OpenCode unavailable"}
+            yield event
         return
     timeout = httpx.Timeout(
         connect=10.0,
@@ -460,6 +482,12 @@ async def _post_chat(
 ) -> tuple[str, str, str, list[dict[str, Any]]]:
     """Raw POST for one backend; returns (text, reasoning, model_id,
     tool_calls)."""
+    if backend["type"] == "opencode":
+        from .opencode_backend import chat as opencode_chat
+        result = await opencode_chat(
+            backend, messages, temperature=temperature, timeout_s=timeout_s, tools=tools)
+        return (result["text"], result.get("reasoning", ""), result["model"],
+                result.get("tool_calls", []))
     timeout = httpx.Timeout(
         connect=10.0,
         read=(timeout_s if timeout_s is not None

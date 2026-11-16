@@ -32,8 +32,10 @@ class Settings(BaseSettings):
     ollama_timeout_seconds: float = 1200.0
 
     # Multi-backend LLM config. JSON list of {"name", "type", "url", "model"}
-    # where type is "ollama" (native /api/chat) or "openai" (OpenAI-compatible
-    # /v1/chat/completions, e.g. llama.cpp llama-server). When unset, the
+    # where type is "opencode" (dedicated restricted V2 runtime), "ollama"
+    # (native /api/chat), or "openai" (OpenAI-compatible /v1/chat/completions).
+    # OpenCode model IDs include provider/model#variant; api_key is its
+    # dedicated runtime password, NEVER the LiteLLM provider key. When unset, the
     # legacy OLLAMA_URL / OLLAMA_MODEL settings are used as a single backend.
     llm_backends: str = ""
     llm_state_file: str = "/data/llm_state.json"

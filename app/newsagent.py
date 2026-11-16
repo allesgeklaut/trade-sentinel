@@ -56,6 +56,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select, text
 
+from . import llm as llm_mod
 from .config import settings
 from .db import (Candle, DailyCorePosition, Fundamental, LlmSellDecision,
                  MonthlyPosition, Session)
@@ -262,6 +263,292 @@ def _describe_tools(tools: list[dict]) -> list[dict]:
     return tools
 
 
+# ---------------------------------------------------------------------------
+# The OpenCode-native branch (the adapter owns the session, tools and trace)
+# ---------------------------------------------------------------------------
+
+# A trace entry whose status names one of these is still in flight or was
+# never resolved — the consult did not complete, so it must fail safe.
+_TRACE_INCOMPLETE_STATUSES = frozenset({
+    "running", "streaming", "pending", "queued", "incomplete", "unknown",
+})
+
+
+async def _active_opencode_backend() -> dict | None:
+    """The active backend when it is the OpenCode native runtime, else None.
+
+    The native branch is opt-in by backend TYPE: every legacy ``ollama`` /
+    ``openai`` deployment keeps the loop below byte-for-byte. A failure to
+    read the selection falls back to the legacy path rather than breaking
+    the agent.
+    """
+    try:
+        backend = await llm_mod.current_backend()
+    except Exception as e:  # noqa: BLE001 — selection must never break the agent
+        logger.warning("newsagent: could not read the active LLM backend: %s", e)
+        return None
+    if (isinstance(backend, dict)
+            and str(backend.get("type") or "").strip().lower() == "opencode"):
+        return backend
+    return None
+
+
+async def _run_native_research(backend: dict, messages: list[dict]) -> dict:
+    """Call the OpenCode research adapter.
+
+    The import is local so the legacy paths never load the native runtime.
+    ANY adapter failure is the caller's fail-safe.
+    """
+    from .opencode_backend import run_research
+    return await run_research(
+        backend, messages, temperature=TEMPERATURE,
+        hang_guard_turns=HANG_GUARD_TURNS,
+        tool_note=_INSTANCE_ENGINES_NOTE)
+
+
+def _as_count(value) -> int | None:
+    """A non-negative integer count, or None when the adapter's value is not
+    a count (booleans, strings, negative numbers, non-integral floats)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float) and value.is_integer() and value >= 0:
+        return int(value)
+    return None
+
+
+def _json_safe_usage(value):
+    """The adapter's usage payload, or None when it is not JSON-safe.
+
+    The record is written to the JSONL artifact and the ledger context with
+    ``allow_nan=False``; a non-finite/non-serializable usage must never cost
+    the verdict row (audit metadata is best-effort).
+    """
+    if value is None:
+        return None
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        logger.warning("newsagent: adapter usage is not JSON-safe — recording null")
+        return None
+    return value
+
+
+def _exception_audit(e: BaseException) -> dict:
+    """Best-effort audit fields an adapter attached to its exception.
+
+    The adapter's ``OpenCodeBackendError`` carries the normalized error
+    event in ``result``; direct attributes win when present. A failed
+    consult still records whatever durable audit the adapter managed to
+    produce (partial trace/turns/tool_calls/usage/session/backend/model).
+    """
+    result = getattr(e, "result", None)
+    source = result if isinstance(result, dict) else {}
+
+    def pick(name):
+        value = getattr(e, name, None)
+        return value if value is not None else source.get(name)
+
+    return {name: pick(name) for name in
+            ("trace", "turns", "tool_calls", "usage", "session_id",
+             "backend", "model")}
+
+
+def _audit_native_trace(trace, tool_calls) -> tuple[bool, bool, str | None]:
+    """Audit the adapter's per-call tool trace.
+
+    The adapter returns ``tool_calls`` as the reconciled list of
+    ``{id, name, status, input, output, error, executed}`` dicts; a bare
+    non-negative count with a legacy-shaped ``trace`` list is also accepted
+    (older/mocked envelopes). Returns ``(any_success, any_mcp_error,
+    problem)``.
+
+    ``problem`` is a fail-safe reason when a call is still in flight or was
+    never executed, an entry cannot be classified, a failure's class is
+    unknown, or a count disagrees with the trace. The record must never
+    grade an unexecuted/ambiguous research run as a real verdict.
+
+    Failure classes mirror the legacy loop: ``mcp`` (the tool/middleman
+    errored — the outage fail-safe keys on it) and ``args`` (the model's own
+    unparsable arguments — loop semantics, the model saw the error). The
+    native adapter does not label its failures, so an executed call that
+    errored is the ``mcp`` class: the tool ran and failed, which is exactly
+    the middleman outage the legacy loop keys on.
+    """
+    if not isinstance(trace, list):
+        return False, False, "tool trace is not a list"
+    if isinstance(tool_calls, list):
+        entries = tool_calls
+    elif (isinstance(tool_calls, int) and not isinstance(tool_calls, bool)
+          and tool_calls >= 0):
+        if len(trace) != tool_calls:
+            return (False, False,
+                    f"tool trace is incomplete ({tool_calls} call(s), "
+                    f"{len(trace)} trace entr{'y' if len(trace) == 1 else 'ies'})")
+        entries = trace
+    else:
+        return False, False, "tool_calls is not a list or non-negative integer"
+    if not isinstance(entries, list):
+        return False, False, "tool trace is not a list"
+    any_success = False
+    any_mcp_error = False
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            return False, False, f"tool trace entry {i} is not an object"
+        if "ok" in entry:
+            # Legacy-shaped entry: {name, arguments, ok, kind, ...}
+            if "executed" in entry and entry.get("executed") is not True:
+                return False, False, f"tool call {i} was not executed"
+            status = str(entry.get("status") or "").strip().lower()
+            if status in _TRACE_INCOMPLETE_STATUSES:
+                return False, False, f"tool call {i} is incomplete (status {status!r})"
+            ok = entry.get("ok")
+            if not isinstance(ok, bool):
+                return False, False, f"tool call {i} has no boolean ok"
+            kind = str(entry.get("kind") or "").strip().lower()
+            if ok:
+                any_success = True
+            elif kind == "mcp":
+                any_mcp_error = True
+            elif kind == "args":
+                continue
+            else:
+                return False, False, f"tool call {i} has an unknown failure kind {kind!r}"
+            continue
+        # Native `executed` describes provider-side execution, NOT whether
+        # OpenCode ran the MCP call. V2.3.0 reports false for successful
+        # local MCP execution. The persisted terminal tool state is decisive.
+        status = str(entry.get("status") or "").strip().lower()
+        if status in _TRACE_INCOMPLETE_STATUSES:
+            return False, False, f"tool call {i} is incomplete (status {status!r})"
+        if status == "completed":
+            any_success = True
+            continue
+        if status != "error":
+            return False, False, f"tool call {i} has an unknown status {status!r}"
+        detail = entry.get("error") or {}
+        message = str(detail.get("message") or "") if isinstance(detail, dict) else str(detail)
+        if message.startswith("Invalid tool input:"):
+            continue
+        kind = str(entry.get("kind") or "").strip().lower()
+        if kind == "args":
+            continue
+        if kind and kind != "mcp":
+            return False, False, f"tool call {i} has an unknown failure kind {kind!r}"
+        any_mcp_error = True
+    return any_success, any_mcp_error, None
+
+
+async def _run_native_agent(context: dict, event_id: str, backend: dict,
+                            started: float) -> dict:
+    """One OpenCode-native research run.
+
+    The adapter owns the session, the MCP tool execution and the trace; this
+    function owns the app's verdict/fail-safe/audit contract: the unchanged
+    ``parse_verdict``, the same all-calls-failed outage rule, a strict trace
+    audit (incomplete/nonexecuted/unknown failures fail safe), the hang
+    guard as a defense in depth, and the ``newsagent-consult/1`` record
+    with the adapter's usage/session_id. An adapter exception keeps any
+    partial audit it attached (``result`` or direct attributes).
+    """
+    trace: list = []
+    turns = 0
+    tool_calls = 0
+    usage = None
+    session_id = ""
+    backend_name = str(backend.get("name") or "")
+    model = str(backend.get("model") or "")
+    error: str | None = None
+    error_class: str | None = None
+    parsed: dict = {}
+    try:
+        result = await _run_native_research(backend, render_prompt(context))
+        if not isinstance(result, dict):
+            raise TypeError(
+                f"adapter returned {type(result).__name__}, expected dict")
+        backend_name = str(result.get("backend") or "") or backend_name
+        model = str(result.get("model") or "") or model
+        trace_raw = result.get("trace")
+        trace = trace_raw if isinstance(trace_raw, list) else []
+        turns_count = _as_count(result.get("turns"))
+        tool_calls_raw = result.get("tool_calls")
+        if isinstance(tool_calls_raw, list):
+            tool_calls_count = len(tool_calls_raw)
+        else:
+            tool_calls_count = _as_count(tool_calls_raw)
+        turns = turns_count if turns_count is not None else 0
+        tool_calls = tool_calls_count if tool_calls_count is not None else 0
+        usage = _json_safe_usage(result.get("usage"))
+        session_id = str(result.get("session_id") or "")
+        adapter_error = result.get("error")
+        if adapter_error:
+            # The adapter's own error field is a failed consult even when it
+            # also returned text: a partial final answer is not a verdict.
+            error_class = "AdapterError"
+            error = str(adapter_error)[:ERROR_TEXT_MAX]
+            parsed = _fail_safe(f"agent failure ({error_class})")
+        else:
+            if turns_count is None:
+                parsed = _fail_safe(
+                    "native run reported an invalid turns count")
+            elif tool_calls_count is None:
+                parsed = _fail_safe(
+                    "native run reported an invalid tool_calls count")
+            else:
+                any_success, any_mcp_error, trace_problem = \
+                    _audit_native_trace(trace_raw, tool_calls_raw)
+                if trace_problem:
+                    parsed = _fail_safe(trace_problem)
+                elif turns <= 0:
+                    parsed = _fail_safe("native run reported no turns")
+                elif turns > HANG_GUARD_TURNS:
+                    # Defense in depth: the adapter owns the live hang guard,
+                    # but a result that claims more native steps than the
+                    # ceiling is a runaway, never a normal verdict.
+                    parsed = _fail_safe(
+                        f"native run exceeded the hang guard "
+                        f"({turns} turns > {HANG_GUARD_TURNS})")
+                else:
+                    parsed = parse_verdict(str(result.get("text") or ""))
+                    if tool_calls > 0 and not any_success and any_mcp_error:
+                        # Same outage rule as the legacy loop: every call
+                        # failed AND the middleman errored — the research
+                        # never obtained any information, so the consult did
+                        # not happen.
+                        parsed = _fail_safe(
+                            "mcp unavailable (all tool calls failed)")
+    except Exception as e:  # noqa: BLE001 — ANY adapter failure is the fail-safe
+        error_class, error = type(e).__name__, str(e)[:ERROR_TEXT_MAX]
+        logger.warning("newsagent %s: native adapter failure (%s): %s",
+                       event_id, error_class, error)
+        parsed = _fail_safe(f"agent failure ({error_class})")
+        # Best-effort: keep whatever partial audit the adapter attached to
+        # the exception (directly or in its normalized ``result`` event).
+        audit = _exception_audit(e)
+        if isinstance(audit["trace"], list):
+            trace = audit["trace"]
+        exc_turns = _as_count(audit["turns"])
+        if exc_turns is not None:
+            turns = exc_turns
+        if isinstance(audit["tool_calls"], list):
+            tool_calls = len(audit["tool_calls"])
+        else:
+            exc_calls = _as_count(audit["tool_calls"])
+            if exc_calls is not None:
+                tool_calls = exc_calls
+        usage = _json_safe_usage(audit["usage"])
+        session_id = str(audit["session_id"] or "")
+        backend_name = str(audit["backend"] or "") or backend_name
+        model = str(audit["model"] or "") or model
+    return _build_record(context, event_id, parsed, trace=trace,
+                         turns=turns, tool_calls=tool_calls,
+                         backend=backend_name, model=model, error=error,
+                         error_class=error_class,
+                         latency_ms=_latency_ms(started),
+                         usage=usage, session_id=session_id)
+
+
 async def run_agent(context: dict, *, event_id: str,
                     mcp=None, transport=None) -> dict:
     """One agent run for one position. Returns the ``newsagent-consult/1``
@@ -273,9 +560,24 @@ async def run_agent(context: dict, *, event_id: str,
     coroutines) and ``transport(messages, tools)`` are injectable so tests
     run fully offline; the defaults are the real MCP client (built from
     ``settings.searxng_mcp_url``) and the real LLM wire.
+
+    The OpenCode-native branch is selected ONLY when both injection points
+    are left at their defaults (``mcp is None and transport is None``) AND
+    the active backend's type is ``opencode``. Every injected/legacy path
+    (and every non-opencode backend) keeps the loop below unchanged. The
+    native runtime configures its MCP/tools separately, so this branch does
+    NOT require ``settings.searxng_mcp_url``; the nightly/manual drivers
+    still use that setting as their enable gate (see ``run_news_scan`` /
+    ``run_manual_consult``), so a native nightly run needs it set as the
+    enable flag even though the adapter does not read it.
     """
     started = time.perf_counter()
     own_client = mcp is None
+    if own_client and transport is None:
+        native_backend = await _active_opencode_backend()
+        if native_backend is not None:
+            return await _run_native_agent(context, event_id,
+                                           native_backend, started)
     if own_client and not settings.searxng_mcp_url:
         return _build_record(context, event_id,
                              _fail_safe("searxng_mcp_url not configured"),
@@ -373,7 +675,8 @@ def _latency_ms(started: float) -> float:
 def _build_record(context: dict, event_id: str, parsed: dict, *, trace: list,
                   turns: int, tool_calls: int, backend: str, model: str,
                   error: str | None, error_class: str | None,
-                  latency_ms: float) -> dict:
+                  latency_ms: float, usage=None,
+                  session_id: str = "") -> dict:
     fail_reason = None
     if parsed.get("fail_safe"):
         fail_reason = (f"{error_class}: {error}"
@@ -402,6 +705,10 @@ def _build_record(context: dict, event_id: str, parsed: dict, *, trace: list,
         "news_source": NEWS_SOURCE,
         "backend": backend,
         "model": model,
+        # Additive native-runtime audit fields: None/"" on every legacy path
+        # (and on a native failure that never reached a session).
+        "usage": usage,
+        "session_id": session_id,
     }
 
 
@@ -585,7 +892,9 @@ async def run_news_scan(*, as_of: str | None = None, limit: int | None = None,
     * no stored sessions -> status "no-sessions", nothing written;
     * knob off (``not dry_run and not settings.searxng_mcp_url``) ->
       status "disabled": the knob-off convention — DISABLED, not broken,
-      zero DB writes, no error;
+      zero DB writes, no error. This setting is the D step's ENABLE gate
+      even on the OpenCode-native backend (which configures its own
+      MCP/tools): a non-empty value enables the nightly consult;
     * scan-time dedupe (mirrors type C, selllayer.py): a CONSULTED row
       (parsed AND NOT fail-safe) with event_id ``D:{ticker}:{as_of}``
       silences the name for that night (counted in ``n_deduped``); a
@@ -628,7 +937,8 @@ async def run_news_scan(*, as_of: str | None = None, limit: int | None = None,
         return {"status": "no-sessions", **base}
     if not dry_run and not settings.searxng_mcp_url:
         # The knob-off convention: the step is DISABLED, not broken —
-        # zero ledger rows, no error.
+        # zero ledger rows, no error. On the native backend this setting is
+        # the enable flag (the adapter configures its own MCP/tools).
         logger.info("news scan: SEARXNG_MCP_URL is not set — the D step is "
                     "disabled (the knob-off convention)")
         return {"status": "disabled", **base}
@@ -692,7 +1002,9 @@ async def run_news_scan(*, as_of: str | None = None, limit: int | None = None,
                          "trace": rec["trace"], "temperature": rec["temperature"],
                          "reasoning_effort": rec["reasoning_effort"],
                          "tool_calls": rec["tool_calls"], "turns": rec["turns"],
-                         "news_source": rec["news_source"]},
+                         "news_source": rec["news_source"],
+                         "usage": rec.get("usage"),
+                         "session_id": rec.get("session_id") or ""},
                 engine_branch=ENGINE_BRANCH)
             runs.append(rec)
             await _notify_progress(on_progress, {
@@ -751,6 +1063,10 @@ async def run_manual_consult(ticker: str, *, as_of: str | None = None,
     NEVER raises. Returns ``{"ok": bool, "reason"?, "record"?}`` where
     ``record`` is the ``run_agent`` record (which carries the ledger
     event_id); a fail-safe record is a valid ``ok: True`` result.
+
+    ``SEARXNG_MCP_URL`` is the D step's ENABLE gate even on the
+    OpenCode-native backend (which configures its own MCP/tools); the
+    native adapter does not read it.
     """
     try:
         ticker = str(ticker or "").strip().upper()
@@ -763,6 +1079,8 @@ async def run_manual_consult(ticker: str, *, as_of: str | None = None,
                               "nothing to consult"}
         if not settings.searxng_mcp_url:
             # The knob-off convention: DISABLED, not broken — zero rows.
+            # On the native backend this setting is the enable flag (the
+            # adapter configures its own MCP/tools).
             logger.info("manual news consult: SEARXNG_MCP_URL is not set — "
                         "the D step is disabled (the knob-off convention)")
             return {"ok": False,
@@ -796,7 +1114,9 @@ async def run_manual_consult(ticker: str, *, as_of: str | None = None,
                      "trace": rec["trace"], "temperature": rec["temperature"],
                      "reasoning_effort": rec["reasoning_effort"],
                      "tool_calls": rec["tool_calls"], "turns": rec["turns"],
-                     "news_source": rec["news_source"]},
+                     "news_source": rec["news_source"],
+                     "usage": rec.get("usage"),
+                     "session_id": rec.get("session_id") or ""},
             engine_branch=ENGINE_BRANCH)
         return {"ok": True, "record": rec}
     except Exception as e:  # noqa: BLE001 — a manual consult never raises

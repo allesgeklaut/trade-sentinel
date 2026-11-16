@@ -65,6 +65,61 @@ _ACTION_BUY_500 = (
 )
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_opencode_portfolio_dispatch_preserves_propose_only(
+        streaming, mem_db, client, monkeypatch, tmp_path):
+    """Exercise both real portfolio HTTP routes through the backend selector."""
+    from app import opencode_backend
+
+    monkeypatch.setattr(sim.llm_mod.settings, "llm_backends", json.dumps([
+        {"name": "OpenCode", "type": "opencode", "url": "http://isolated:4096",
+         "model": "sentinel-local/test", "api_key": "not-a-provider-key"},
+    ]))
+    monkeypatch.setattr(sim.llm_mod, "_DEFAULT_STATE_FILE", tmp_path / "llm.json")
+    _mock_context(monkeypatch)
+    monkeypatch.setattr(sim, "_latest_close", _close({"AAPL": 100.0}))
+    received = []
+
+    async def reply(backend, messages, **kwargs):
+        assert backend["type"] == "opencode"
+        received.append(messages)
+        return {"text": _ACTION_BUY_500, "backend": "OpenCode",
+                "model": "sentinel-local/test", "reasoning": "", "tool_calls": []}
+
+    async def stream(backend, messages):
+        result = await reply(backend, messages)
+        yield {"type": "delta", "text": result["text"]}
+        yield {"type": "done", **result}
+
+    monkeypatch.setattr(opencode_backend, "chat", reply)
+    monkeypatch.setattr(opencode_backend, "chat_stream", stream)
+    before = await _counts(mem_db)
+    path = "/api/sim/chat/stream" if streaming else "/api/sim/chat"
+    response = await client.post(path, json={
+        "messages": [{"role": "user", "content": "buy AAPL"}]})
+    assert response.status_code == 200, response.text
+    if streaming:
+        events = [json.loads(line[6:]) for line in response.text.splitlines()
+                  if line.startswith("data: ")]
+        out = events[-1]
+        assert events[0]["type"] == "delta"
+        assert out["type"] == "done"
+    else:
+        out = response.json()
+    assert len(out["proposals"]) == 1
+    assert "[[ACTION]]" not in out["text"]
+    assert await _counts(mem_db) == {
+        **before, "chat_messages": before["chat_messages"] + 2}
+    assert received[0][0]["role"] == "system"
+    assert received[0][-1] == {"role": "user", "content": "buy AAPL"}
+    # A second turn receives the real stored history, not an OpenCode session's
+    # potentially stale or duplicated transcript.
+    await client.post(path, json={
+        "messages": [{"role": "user", "content": "explain"}]})
+    assert {"role": "assistant", "content": "Buying."} in received[-1]
+    assert received[-1][-1]["content"] == "explain"
+
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
