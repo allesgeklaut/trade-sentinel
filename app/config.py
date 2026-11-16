@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     # legacy OLLAMA_URL / OLLAMA_MODEL settings are used as a single backend.
     llm_backends: str = ""
     llm_state_file: str = "/data/llm_state.json"
+    # The runtime session location directory. Must match the runtime's
+    # SENTINEL_WORKSPACE. The container default is /workspace; a host-side
+    # runtime (tests, LAN trial instances) overrides it.
+    opencode_workspace_directory: str = "/workspace"
     # Reasoning effort for the LLM wire. On a backend that declares
     # chat_template_kwargs (local vLLM / llama-server) it maps to the
     # Qwen3 thinking budget (low | medium | high | xhigh); on strict

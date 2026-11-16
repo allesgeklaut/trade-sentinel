@@ -85,7 +85,7 @@ logger = logging.getLogger("trade_sentinel.opencode_backend")
 # ---------------------------------------------------------------------------
 
 OPENCODE_BASIC_USERNAME = "opencode"
-WORKSPACE_DIRECTORY = "/workspace"
+WORKSPACE_DIRECTORY = settings.opencode_workspace_directory
 SESSION_TITLE = "Trade Sentinel"
 CHAT_AGENT = "trade-chat"
 RESEARCH_AGENT = "trade-research"
