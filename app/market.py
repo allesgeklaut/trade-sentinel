@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .db import Candle, Session
 from .config import settings
+from . import corporate_actions
 
 logger = logging.getLogger("trade_sentinel.market")
 
@@ -289,10 +290,21 @@ async def _store_candles(ticker, values, *, source=None, adjustment_basis=None,
     because the updated content's origin was not declared. Rows that no write
     touches keep what they have; rows predating provenance tracking keep NULL
     (init_db backfills nothing).
+
+    CORPORATE ACTIONS are detected here for free: the provider re-pulls
+    split-adjusted history, so a split arrives as a restatement of the stored
+    bars, not as a price move. ``corporate_actions.detect_and_apply`` compares
+    the incoming bars with the stored ones BEFORE the upsert (the stored values
+    are the only evidence and the upsert destroys them) and rescales the paper
+    books' open position in the same transaction, so the bars and the holdings
+    can never land in mixed bases. No extra provider call.
     """
     ingested = datetime.now(UTC) if ingested_at is None else ingested_at
-    async with Session() as s:
+    # The ticker lock spans read + rescale + upsert + commit: two concurrent
+    # writers for the same ticker must not both rescale off the same stale read.
+    async with corporate_actions.lock(ticker), Session() as s:
         if values:
+            await corporate_actions.detect_and_apply(s, ticker, values)
             rows = [
                 {
                     "ticker": ticker,
