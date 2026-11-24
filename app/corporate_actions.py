@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import statistics
 import sys
 from datetime import date, datetime, time, timedelta
@@ -85,10 +86,14 @@ PAPER_POSITIONS = (DailyCorePosition, MonthlyPosition, SimPosition)
 # ``_rescale``. Nullable everywhere: absent columns/None levels are skipped.
 POSITION_LEVEL_FIELDS = ("stop_price", "stop_defer_level")
 
-# One lock per ticker: detection reads the stored bars, the rescale writes the
-# position and the upsert rewrites the bars. Two concurrent writers for the SAME
-# ticker must not both rescale (the second would read the already-adjusted
-# shares and multiply again).
+# One lock per ticker: detection reads the stored bars, then the rescale writes
+# the position and the upsert rewrites the bars. Serialising that sequence keeps
+# a second same-ticker writer from meeting SQLite's write lock mid-store, and
+# keeps the bars and the position on ONE snapshot. It is not a multiplier guard:
+# each writer derives the same absolute shares/avg_cost from the same pre-split
+# basis, so a lost lock is an ordering hazard (SQLITE_BUSY, non-deterministic
+# interleaving), not a 2x/8x corruption — the atomic session is what prevents a
+# half-applied split.
 _locks: dict[str, asyncio.Lock] = {}
 
 
@@ -158,7 +163,8 @@ def suspected_split(new_close: float | None, last_close: float | None) -> float 
     what a lazily restated split looks like — and exactly what a crash looks
     like too. The caller warns; it never rescales on this signal.
     """
-    if not new_close or not last_close or new_close <= 0 or last_close <= 0:
+    if not new_close or not last_close or not (new_close > 0) or not (last_close > 0) \
+            or not math.isfinite(new_close) or not math.isfinite(last_close):
         return None
     ratio = new_close / last_close
     if ratio <= 1.0 / SUSPECT_NEW_BAR_FACTOR:
@@ -206,13 +212,16 @@ async def _rescale(session, ticker: str, factor: float, *,
         if row is None or row.opened_at is None:
             continue
         open_px = opens.get(_bar_date(row.opened_at))
-        if open_px is None or open_px <= 0:
+        # ``not (x > 0)`` rather than ``x <= 0``: a NaN open satisfies neither
+        # comparison, and a NaN would sail through the basis check below as a
+        # vacuous pass (every NaN comparison is False) and rescale UNVERIFIED.
+        if open_px is None or not (open_px > 0):
             logger.warning(
                 "Split detected for %s (%sx) but the %s position opened %s has "
                 "no stored bar for that day — left unchanged, needs review",
                 ticker, factor, model.__tablename__, row.opened_at.date())
             continue
-        if abs(row.avg_cost / open_px - 1.0) > SPLIT_TOLERANCE:
+        if not (abs(row.avg_cost / open_px - 1.0) <= SPLIT_TOLERANCE):
             logger.warning(
                 "Split detected for %s (%sx) but the %s position's avg_cost %.4f "
                 "is not the %s open %.4f — mixed basis, left unchanged",
@@ -320,10 +329,15 @@ async def repair(ticker: str, factor: float, *, dry_run: bool = False) -> dict[s
     Only for a position whose stored bar already has the post-split basis
     (``avg_cost == factor * open(opened_at)``); the guard is the same invariant
     ``_rescale`` uses, so a wrong factor is refused instead of corrupting a book.
+
+    Takes the per-ticker lock the ingest path takes: an operator repair racing a
+    nightly refresh would otherwise read-verify-write against a half-written
+    position (both actors compare avg_cost, so the loser usually refuses — but
+    "usually" is not a concurrency contract).
     """
     if clean_factor(factor) != factor:
         raise ValueError(f"{factor} is not a clean split factor")
-    async with Session() as s:
+    async with lock(ticker), Session() as s:
         opens: dict[date, float] = {}
         for model in PAPER_POSITIONS:
             row = await s.scalar(select(model).where(model.ticker == ticker))

@@ -300,8 +300,8 @@ async def _store_candles(ticker, values, *, source=None, adjustment_basis=None,
     can never land in mixed bases. No extra provider call.
     """
     ingested = datetime.now(UTC) if ingested_at is None else ingested_at
-    # The ticker lock spans read + rescale + upsert + commit: two concurrent
-    # writers for the same ticker must not both rescale off the same stale read.
+    # The ticker lock spans read + rescale + upsert + commit, so same-ticker
+    # writers serialise instead of racing one another into SQLite's write lock.
     async with corporate_actions.lock(ticker), Session() as s:
         if values:
             await corporate_actions.detect_and_apply(s, ticker, values)

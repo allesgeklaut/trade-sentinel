@@ -20,14 +20,17 @@ touched and no provider is called.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import StaticPool, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import corporate_actions, market
-from app.db import Base, DailyCorePosition, MonthlyPosition, SimPosition
+from app.db import Base, Candle, DailyCorePosition, MonthlyPosition, SimPosition
 
 BASIS = market.ADJUSTMENT_SPLIT_DIVIDEND
 
@@ -252,6 +255,99 @@ class TestStoreCandlesSplitHook:
         assert pos.shares == pytest.approx(8.0)
         assert pos.stop_price == pytest.approx(90.0 / 8)
         assert pos.stop_defer_level == pytest.approx(95.0 / 8)
+
+    async def test_concurrent_writes_for_one_ticker_rescale_once(self, split_db):
+        """Two writers for the same ticker converge on ONE rescale, not a race.
+
+        This is a behaviour test, not a proof of mutual exclusion: each writer
+        derives the same absolute shares/avg_cost from the same pre-split basis,
+        so the observable result is 8x either way. What it pins is that a
+        concurrent same-ticker store neither corrupts the basis nor raises out
+        of SQLite's write lock — the wiring test below covers the lock itself.
+        """
+        old = _series(10, 100.0)
+        await market._store_candles("C", old, source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            s.add(DailyCorePosition(ticker="C", shares=1.0, avg_cost=100.0,
+                                    opened_at=old[0]["timestamp"]))
+            await s.commit()
+        adjusted = [{**b, "open": b["open"] / 8, "high": b["high"] / 8,
+                     "low": b["low"] / 8, "close": b["close"] / 8} for b in old]
+        await asyncio.gather(
+            market._store_candles("C", adjusted, source=market.SOURCE_YFINANCE,
+                                  adjustment_basis=BASIS),
+            market._store_candles("C", adjusted, source=market.SOURCE_YFINANCE,
+                                  adjustment_basis=BASIS),
+        )
+        async with split_db() as s:
+            pos = await s.scalar(select(DailyCorePosition))
+        assert pos.shares == pytest.approx(8.0)
+        assert pos.avg_cost == pytest.approx(12.5)
+
+    async def test_store_takes_the_per_ticker_lock(self, split_db, monkeypatch):
+        """The ingest path must go through ONE shared lock object per ticker."""
+        seen: list[tuple[str, int]] = []
+        real_lock = corporate_actions.lock
+
+        def spy(ticker):
+            lk = real_lock(ticker)
+            seen.append((ticker, id(lk)))
+            return lk
+
+        monkeypatch.setattr(corporate_actions, "lock", spy)
+        bars = _series(4, 100.0)
+        for _ in range(2):
+            await market._store_candles("K", bars, source=market.SOURCE_YFINANCE,
+                                        adjustment_basis=BASIS)
+        assert [t for t, _ in seen] == ["K", "K"]
+        assert seen[0][1] == seen[1][1]  # same object — exclusion is structural
+
+    async def test_a_failed_store_rolls_back_the_rescale(self, split_db, caplog):
+        """The rescale and the bars share one transaction: no half-applied split."""
+        old = _series(10, 100.0)
+        await market._store_candles("R", old, source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            s.add(DailyCorePosition(ticker="R", shares=1.0, avg_cost=100.0,
+                                    opened_at=old[0]["timestamp"]))
+            await s.commit()
+        adjusted = [{**b, "open": b["open"] / 8, "high": b["high"] / 8,
+                     "low": b["low"] / 8, "close": b["close"] / 8} for b in old]
+        # A NULL close violates Candle's NOT NULL, so the upsert fails AFTER the
+        # position was rescaled in the same session. (The timestamp stays valid:
+        # the detector reads it, and a bad timestamp would fail before the
+        # rescale, which would not exercise the rollback.)
+        poisoned = [*adjusted, {"timestamp": old[-1]["timestamp"] + timedelta(days=1),
+                                "open": 1.0, "high": 1.0, "low": 1.0,
+                                "close": None, "volume": 1.0}]
+        with pytest.raises(IntegrityError), caplog.at_level(logging.WARNING):
+            await market._store_candles("R", poisoned, source=market.SOURCE_YFINANCE,
+                                        adjustment_basis=BASIS)
+        async with split_db() as s:
+            pos = await s.scalar(select(DailyCorePosition))
+            bars = (await s.scalars(
+                select(Candle).where(Candle.ticker == "R"))).all()
+        assert "split detected from a restated history" in caplog.text.lower()
+        assert pos.shares == pytest.approx(1.0)      # rolled back with the bars
+        assert pos.avg_cost == pytest.approx(100.0)
+        assert len(bars) == 10
+        assert bars[0].close == pytest.approx(100.0)
+
+    async def test_a_nan_open_is_refused_not_trusted(self, split_db):
+        """NaN comparisons are all False — the guard must not read that as a pass."""
+        async with split_db() as s:
+            s.add(DailyCorePosition(ticker="N", shares=1.0, avg_cost=100.0,
+                                    opened_at=datetime(2025, 1, 6)))
+            await s.commit()
+            changed = await corporate_actions._rescale(
+                s, "N", 8.0, opens={datetime(2025, 1, 6).date(): float("nan")})
+            await s.commit()
+        assert changed == {}
+        async with split_db() as s:
+            pos = await s.scalar(select(DailyCorePosition))
+        assert pos.shares == pytest.approx(1.0)
+        assert pos.avg_cost == pytest.approx(100.0)
 
 
 class TestAudit:
