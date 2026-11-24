@@ -421,6 +421,33 @@ class TestNonUsdBasis:
         assert pos.avg_cost == pytest.approx(216.0)
         assert "no usable fx rate" in caplog.text.lower()
 
+    async def test_an_fx_gap_away_from_the_fill_day_does_not_block(self, split_db):
+        """Only the position's own day needs a rate, not every bar in the pull.
+
+        A 30-session overlap with a single FX print means day 29 is 29 days from
+        that print — past the price-age limit. Converting the whole overlap
+        would refuse the rescale over a day the position never used.
+        """
+        bars = _series(30, 200.0)
+        await market._store_candles("SAP.DE", bars, source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        await market._store_candles("EURUSD=X", _series(1, 1.08),
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            s.add(MonthlyPosition(ticker="SAP.DE", shares=1.0, avg_cost=216.0,
+                                  opened_at=bars[0]["timestamp"]))
+            await s.commit()
+        adjusted = [{**b, "open": b["open"] / 8, "high": b["high"] / 8,
+                     "low": b["low"] / 8, "close": b["close"] / 8} for b in bars]
+        await market._store_candles("SAP.DE", adjusted,
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            pos = await s.scalar(select(MonthlyPosition))
+        assert pos.shares == pytest.approx(8.0)
+        assert pos.avg_cost == pytest.approx(216.0 / 8)
+
 
 class TestAudit:
     async def test_stale_positions_finds_a_pre_split_row(self, split_db):
@@ -447,3 +474,25 @@ class TestAudit:
             pos = await s.scalar(select(DailyCorePosition))
         assert pos.shares == pytest.approx(0.2743 * 8)
         assert pos.avg_cost == pytest.approx(1158.5 / 8)
+
+    async def test_stale_positions_and_repair_use_the_converted_basis(self, split_db):
+        """The audit must print the basis it decided on, and repair must convert."""
+        bars = _series(5, 144.7475)
+        await market._store_candles("SAP.DE", bars, source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        await market._store_candles("EURUSD=X", _series(5, 1.08),
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            s.add(MonthlyPosition(ticker="SAP.DE", shares=0.2743,
+                                  avg_cost=144.7475 * 1.08 * 8,
+                                  opened_at=bars[0]["timestamp"]))
+            await s.commit()
+        found = await corporate_actions.stale_positions()
+        assert [(r["ticker"], r["factor"]) for r in found] == [("SAP.DE", 8.0)]
+        assert found[0]["basis"] == pytest.approx(144.7475 * 1.08)
+        await corporate_actions.repair("SAP.DE", 8.0)
+        async with split_db() as s:
+            pos = await s.scalar(select(MonthlyPosition))
+        assert pos.shares == pytest.approx(0.2743 * 8)
+        assert pos.avg_cost == pytest.approx(144.7475 * 1.08)

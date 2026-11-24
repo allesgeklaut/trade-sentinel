@@ -42,10 +42,10 @@ CURRENCY: the basis check runs in the units the position was BOOKED in. A fill
 is the USD-converted open (``monthly._open_usd_map``), so a known non-USD
 suffix is verified through that same conversion; without it the guard would
 divide dollars by euros and refuse every such position — the phantom this
-module exists to remove, wearing a currency. The check inherits that function's
-contract exactly (including its quote-unit handling), so it always compares
-against whatever the fill actually booked. A missing or stale FX print fails
-closed: detected, logged, not applied.
+module exists to remove, wearing a currency. The guarantee is function identity:
+the check calls the function the fill called, so it compares against whatever
+was actually booked (it does not re-implement, or repair, that conversion). A
+missing or stale FX print fails closed: detected, logged, not applied.
 
 Motivating case: SNDK 8-for-1 effective 2026-11-20. The daily-core book had
 bought the pre-split basis (0.2743 sh @ $1,158.50) and marked it against the
@@ -188,6 +188,20 @@ def _bar_date(ts: datetime) -> date:
     return ts.date()
 
 
+async def _open_days(session, ticker: str) -> set[date]:
+    """The bar days the open paper positions of ``ticker`` were opened on.
+
+    The only days whose PRE-restatement open has to be converted to a booking
+    currency: a position's basis is verified against its own ``opened_at`` day.
+    """
+    days: set[date] = set()
+    for model in PAPER_POSITIONS:
+        row = await session.scalar(select(model).where(model.ticker == ticker))
+        if row is not None and row.opened_at is not None:
+            days.add(_bar_date(row.opened_at))
+    return days
+
+
 async def _book_opens(ticker: str, raw_by_day: dict[date, float], *,
                       scale: float = 1.0) -> dict[date, float] | None:
     """``raw_by_day`` restated in the units the position's ``avg_cost`` is in.
@@ -209,9 +223,9 @@ async def _book_opens(ticker: str, raw_by_day: dict[date, float], *,
     """
     if suffix_fx(ticker) is None:
         return {day: px * scale for day, px in raw_by_day.items()}
-    # Local import: keeps market -> corporate_actions' import graph flat (monthly
-    # imports market lazily itself, so a top-level import would still work — this
-    # is about the ingest path not dragging the monthly engine in on a cold start).
+    # Local import, NOT module level: ``monthly`` imports ``screener`` eagerly and
+    # ``screener`` imports ``market``, so a top-level import here would close the
+    # cycle market -> corporate_actions -> monthly -> screener -> market.
     from . import monthly as monthly_mod
     converted: dict[date, float] = {}
     for day in raw_by_day:
@@ -325,7 +339,13 @@ async def detect_and_apply(session, ticker: str, bars: list[dict]) -> float | No
                 ticker, newest.get("close") or 0.0,
                 last.close if last else 0.0, implied)
         return None
-    opens = await _book_opens(ticker, old_opens)
+    # Only the days a position was actually opened on need a basis: converting
+    # the WHOLE two-year overlap would open ~500 nested sessions inside the
+    # per-ticker lock and let one stale FX print on an irrelevant day refuse a
+    # rescale it never needed (the position day is at most three of them).
+    needed = await _open_days(session, ticker)
+    opens = await _book_opens(ticker, {d: old_opens[d] for d in needed
+                                       if d in old_opens})
     if opens is None:
         return factor  # detected, not applied — _book_opens warned
     changed = await _rescale(session, ticker, factor, opens=opens)
@@ -373,6 +393,10 @@ async def stale_positions() -> list[dict]:
                     "table": model.__tablename__, "ticker": p.ticker,
                     "shares": p.shares, "avg_cost": p.avg_cost,
                     "opened_at": p.opened_at, "bar_open": float(bar.open),
+                    # The basis the factor was computed on — the booking currency
+                    # (USD), not the native open. Printing the native open next to
+                    # a converted avg_cost made the audit unreconcilable by hand.
+                    "basis": basis[day],
                     "factor": factor,
                 })
     return found
@@ -385,10 +409,11 @@ async def repair(ticker: str, factor: float, *, dry_run: bool = False) -> dict[s
     (``avg_cost == factor * open(opened_at)``); the guard is the same invariant
     ``_rescale`` uses, so a wrong factor is refused instead of corrupting a book.
 
-    Takes the per-ticker lock the ingest path takes: an operator repair racing a
-    nightly refresh would otherwise read-verify-write against a half-written
-    position (both actors compare avg_cost, so the loser usually refuses — but
-    "usually" is not a concurrency contract).
+    Takes the per-ticker lock the ingest path takes, which is SAME-PROCESS only:
+    this CLI usually runs as its own OS process, where an asyncio.Lock cannot
+    reach the scheduler. Across processes the protection is SQLite's write lock
+    plus the avg_cost basis guard (both actors compare it, so the loser
+    refuses); the lock closes the in-process window and nothing more.
     """
     if clean_factor(factor) != factor:
         raise ValueError(f"{factor} is not a clean split factor")
@@ -440,7 +465,7 @@ def _main(argv: list[str]) -> int:
             rows = await stale_positions()
             for r in rows:
                 print(f"{r['table']:22s} {r['ticker']:6s} shares={r['shares']:.4f} "
-                      f"avg_cost={r['avg_cost']:.2f} open={r['bar_open']:.2f} "
+                      f"avg_cost={r['avg_cost']:.2f} basis={r['basis']:.2f} "
                       f"factor={r['factor']:g} opened={r['opened_at'].date()}")
             if not rows:
                 print("no pre-split positions found")
