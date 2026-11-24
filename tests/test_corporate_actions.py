@@ -29,7 +29,7 @@ from sqlalchemy import StaticPool, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app import corporate_actions, market
+from app import corporate_actions, market, monthly
 from app.db import Base, Candle, DailyCorePosition, MonthlyPosition, SimPosition
 
 BASIS = market.ADJUSTMENT_SPLIT_DIVIDEND
@@ -134,6 +134,9 @@ async def split_db(monkeypatch):
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(market, "Session", session_factory)
     monkeypatch.setattr(corporate_actions, "Session", session_factory)
+    # monthly._open_usd_map opens its own session; it is the FX-aware basis the
+    # model books fills at, so the FX tests must reach this same in-memory DB.
+    monkeypatch.setattr(monthly, "Session", session_factory)
     market._fresh_at.clear()
     yield session_factory
     market._fresh_at.clear()
@@ -348,6 +351,75 @@ class TestStoreCandlesSplitHook:
             pos = await s.scalar(select(DailyCorePosition))
         assert pos.shares == pytest.approx(1.0)
         assert pos.avg_cost == pytest.approx(100.0)
+
+
+class TestNonUsdBasis:
+    """A fill is booked in USD; the guard must verify in the same currency."""
+
+    async def test_a_eur_listing_is_verified_in_usd(self, split_db):
+        bars = _series(10, 200.0)                      # local-currency open
+        await market._store_candles("SAP.DE", bars, source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        await market._store_candles("EURUSD=X", _series(10, 1.08),
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            # The book fills at 200 EUR * 1.08 = 216 USD.
+            s.add(MonthlyPosition(ticker="SAP.DE", shares=1.0, avg_cost=216.0,
+                                  opened_at=bars[0]["timestamp"]))
+            await s.commit()
+        adjusted = [{**b, "open": b["open"] / 8, "high": b["high"] / 8,
+                     "low": b["low"] / 8, "close": b["close"] / 8} for b in bars]
+        await market._store_candles("SAP.DE", adjusted,
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            pos = await s.scalar(select(MonthlyPosition))
+        assert pos.shares == pytest.approx(8.0)
+        assert pos.avg_cost == pytest.approx(216.0 / 8)
+
+    async def test_a_chf_listing_uses_the_div_mode(self, split_db):
+        bars = _series(10, 200.0)
+        await market._store_candles("NESN.SW", bars,
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        await market._store_candles("USDCHF=X", _series(10, 0.90),
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            s.add(MonthlyPosition(ticker="NESN.SW", shares=1.0,
+                                  avg_cost=200.0 / 0.90,
+                                  opened_at=bars[0]["timestamp"]))
+            await s.commit()
+        adjusted = [{**b, "open": b["open"] / 8, "high": b["high"] / 8,
+                     "low": b["low"] / 8, "close": b["close"] / 8} for b in bars]
+        await market._store_candles("NESN.SW", adjusted,
+                                    source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            pos = await s.scalar(select(MonthlyPosition))
+        assert pos.shares == pytest.approx(8.0)
+        assert pos.avg_cost == pytest.approx((200.0 / 0.90) / 8)
+
+    async def test_a_missing_fx_rate_fails_closed(self, split_db, caplog):
+        bars = _series(10, 200.0)
+        await market._store_candles("SAP.DE", bars, source=market.SOURCE_YFINANCE,
+                                    adjustment_basis=BASIS)
+        async with split_db() as s:
+            s.add(MonthlyPosition(ticker="SAP.DE", shares=1.0, avg_cost=216.0,
+                                  opened_at=bars[0]["timestamp"]))
+            await s.commit()
+        adjusted = [{**b, "open": b["open"] / 8, "high": b["high"] / 8,
+                     "low": b["low"] / 8, "close": b["close"] / 8} for b in bars]
+        with caplog.at_level(logging.WARNING):
+            await market._store_candles("SAP.DE", adjusted,
+                                        source=market.SOURCE_YFINANCE,
+                                        adjustment_basis=BASIS)
+        async with split_db() as s:
+            pos = await s.scalar(select(MonthlyPosition))
+        assert pos.shares == pytest.approx(1.0)     # detected, NOT applied
+        assert pos.avg_cost == pytest.approx(216.0)
+        assert "no usable fx rate" in caplog.text.lower()
 
 
 class TestAudit:

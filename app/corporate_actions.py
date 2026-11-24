@@ -38,6 +38,15 @@ price fell by k, the share count rises by k) but does NOT model the spun-off
 shares you also received — they are simply not in the book. The log line names
 the factor, so the operator can add the spinco position by hand.
 
+CURRENCY: the basis check runs in the units the position was BOOKED in. A fill
+is the USD-converted open (``monthly._open_usd_map``), so a known non-USD
+suffix is verified through that same conversion; without it the guard would
+divide dollars by euros and refuse every such position — the phantom this
+module exists to remove, wearing a currency. The check inherits that function's
+contract exactly (including its quote-unit handling), so it always compares
+against whatever the fill actually booked. A missing or stale FX print fails
+closed: detected, logged, not applied.
+
 Motivating case: SNDK 8-for-1 effective 2026-11-20. The daily-core book had
 bought the pre-split basis (0.2743 sh @ $1,158.50) and marked it against the
 post-split $79.30 close, showing -93.15% where the truth was -45.24%.
@@ -54,6 +63,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import select
 
+from .instruments import suffix_fx
 from .db import (Candle, DailyCorePosition, MonthlyPosition, Session,
                  SimPosition)
 
@@ -178,6 +188,44 @@ def _bar_date(ts: datetime) -> date:
     return ts.date()
 
 
+async def _book_opens(ticker: str, raw_by_day: dict[date, float], *,
+                      scale: float = 1.0) -> dict[date, float] | None:
+    """``raw_by_day`` restated in the units the position's ``avg_cost`` is in.
+
+    The paper books book a fill at ``monthly._open_usd_map``'s **USD-converted**
+    open (local currency -> FX pair, fail-closed), while the stored candle open
+    is native. For a USD-native listing the two are the same number, so the raw
+    dict passes through untouched. For a known non-USD suffix they differ by the
+    FX rate, and comparing ``avg_cost`` (dollars) with a native open (euros)
+    would refuse EVERY such position — the same phantom this module removes,
+    just wearing a currency.
+
+    ``scale`` multiplies the converted open; a repair passes the split factor to
+    turn the stored post-split bar back into the pre-split basis.
+
+    Returns None when a known non-USD listing has no usable rate for a day (no
+    print, or one older than the price-age limit): fail closed rather than
+    verify across currencies. The caller leaves the position alone and warns.
+    """
+    if suffix_fx(ticker) is None:
+        return {day: px * scale for day, px in raw_by_day.items()}
+    # Local import: keeps market -> corporate_actions' import graph flat (monthly
+    # imports market lazily itself, so a top-level import would still work — this
+    # is about the ingest path not dragging the monthly engine in on a cold start).
+    from . import monthly as monthly_mod
+    converted: dict[date, float] = {}
+    for day in raw_by_day:
+        px = (await monthly_mod._open_usd_map(
+            [ticker], datetime.combine(day, time.min))).get(ticker)
+        if px is None or not (px > 0):
+            logger.warning(
+                "%s: split detected but no usable FX rate on %s to verify the "
+                "position's basis — left unchanged, needs review", ticker, day)
+            return None
+        converted[day] = px * scale
+    return converted
+
+
 def _day_window(day: date) -> tuple[datetime, datetime]:
     """Naive ``[start, end)`` for one bar date.
 
@@ -277,7 +325,10 @@ async def detect_and_apply(session, ticker: str, bars: list[dict]) -> float | No
                 ticker, newest.get("close") or 0.0,
                 last.close if last else 0.0, implied)
         return None
-    changed = await _rescale(session, ticker, factor, opens=old_opens)
+    opens = await _book_opens(ticker, old_opens)
+    if opens is None:
+        return factor  # detected, not applied — _book_opens warned
+    changed = await _rescale(session, ticker, factor, opens=opens)
     logger.warning(
         "%s: split detected from a restated history (factor %sx); rescaled %s",
         ticker, factor, changed or "no open position")
@@ -311,7 +362,11 @@ async def stale_positions() -> list[dict]:
                     .order_by(Candle.timestamp).limit(1))
                 if bar is None or not bar.open:
                     continue
-                factor = clean_factor(p.avg_cost / float(bar.open))
+                day = _bar_date(p.opened_at)
+                basis = await _book_opens(p.ticker, {day: float(bar.open)})
+                if basis is None:
+                    continue
+                factor = clean_factor(p.avg_cost / basis[day])
                 if factor is None:
                     continue
                 found.append({
@@ -338,7 +393,7 @@ async def repair(ticker: str, factor: float, *, dry_run: bool = False) -> dict[s
     if clean_factor(factor) != factor:
         raise ValueError(f"{factor} is not a clean split factor")
     async with lock(ticker), Session() as s:
-        opens: dict[date, float] = {}
+        raw_post: dict[date, float] = {}
         for model in PAPER_POSITIONS:
             row = await s.scalar(select(model).where(model.ticker == ticker))
             if row is None or row.opened_at is None:
@@ -350,9 +405,12 @@ async def repair(ticker: str, factor: float, *, dry_run: bool = False) -> dict[s
                                      Candle.timestamp < end)
                 .order_by(Candle.timestamp).limit(1))
             if bar is not None and bar.open:
-                # _rescale expects the PRE-restatement open; the stored bar is
-                # already post-split, so hand it the pre-split equivalent.
-                opens[_bar_date(row.opened_at)] = float(bar.open) * factor
+                raw_post[_bar_date(row.opened_at)] = float(bar.open)
+        # The stored bar is post-split; scale it back to the pre-split basis and
+        # convert to the booking currency (USD) the same way the fill was booked.
+        opens = await _book_opens(ticker, raw_post, scale=factor)
+        if opens is None:
+            return {}  # detected, not applied — _book_opens warned
         changed = await _rescale(s, ticker, factor, opens=opens)
         if dry_run:
             await s.rollback()
