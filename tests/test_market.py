@@ -275,7 +275,12 @@ class TestInfoUsesYahoo:
 # ---------------------------------------------------------------------------
 
 class _FakeSession:
-    """Minimal async context manager standing in for the SQLAlchemy Session."""
+    """Minimal async context manager standing in for the SQLAlchemy Session.
+
+    ``scalars`` returns an EMPTY result: the corporate-action detector asks the
+    session for the bars already stored for the incoming timestamps, and this
+    fake has no cache (a first write, nothing to compare).
+    """
 
     async def __aenter__(self):
         return self
@@ -288,6 +293,12 @@ class _FakeSession:
 
     async def commit(self):
         return None
+
+    async def scalars(self, *args, **kwargs):
+        class _Empty:
+            def all(self):
+                return []
+        return _Empty()
 
 
 def _one_bar(ticker):
