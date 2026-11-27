@@ -1,9 +1,17 @@
 name: CI
 
 on:
-  push:
-    branches: [main, feature/**]
   pull_request:
+  push:
+    branches: [main]
+
+# The suite takes ~30 runner-minutes and the private-repo free plan is minute-
+# capped: full runs fire on PRs (pre-merge gate) and on main (post-merge), NOT
+# on every feature-branch push — feature work gets its feedback from local
+# `uv run pytest -q`. Superseded runs of the same ref are cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
