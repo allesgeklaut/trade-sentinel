@@ -1,8 +1,8 @@
 # Optional standalone runtime only. NOT part of the deployment compose file.
-# Build from repo root: docker build -f runtime/Dockerfile -t trade-opencode:2.3.0 .
+# Build from repo root: docker build -f runtime/Dockerfile -t trade-opencode:2.4.2 .
 services:
   trade-opencode:
-    image: trade-opencode:2.3.0
+    image: trade-opencode:2.4.2
     read_only: true
     user: "10001:10001"
     cap_drop: [ALL]

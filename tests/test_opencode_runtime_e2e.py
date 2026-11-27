@@ -6,6 +6,7 @@ The runtime is an isolated test subprocess, not the developer service.
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -27,6 +28,15 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("TS_OPENCODE_E2E") != "1",
     reason="explicit opt-in to isolated binary test (loopback fixtures only)",
 )
+
+# The runtime Dockerfile is the single source of the pinned OpenCode version:
+# the suite verifies THAT version, so bumping the pin and running this file
+# are one motion — a mismatch fails loudly instead of testing an unverified
+# binary.
+PINNED_VERSION = re.search(
+    r"ARG OPENCODE_VERSION=(\S+)",
+    (Path(__file__).resolve().parents[1] / "runtime" / "Dockerfile").read_text(),
+).group(1)
 MEASURED = {"provider_http_requests": 0, "successful_fixture_generations": 0,
             "fixture_search_calls": 0, "fixture_article_reads": 0,
             "external_api_calls": 0, "billed_usd": 0}
@@ -153,8 +163,8 @@ class Handler(BaseHTTPRequestHandler):
 def runtime(tmp_path, monkeypatch, request):
     binary = shutil.which("opencode")
     if not binary:
-        pytest.skip("OpenCode V2.3.0 binary not installed")
-    assert "2.3.0" in subprocess.check_output([binary, "--version"], text=True)
+        pytest.skip("pinned OpenCode V2 binary not installed")
+    assert PINNED_VERSION in subprocess.check_output([binary, "--version"], text=True)
     fixture = FixtureServer()
     fixture.forbidden_marker = tmp_path / "forbidden-side-effect"
     thread = threading.Thread(target=fixture.serve_forever, daemon=True)

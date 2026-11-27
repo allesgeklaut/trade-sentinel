@@ -1,4 +1,4 @@
-// OpenCode V2.3.0 plugin. No npm dependencies or developer configuration.
+// OpenCode V2.4.2 plugin. No npm dependencies or developer configuration.
 const MARKER = "trade-sentinel-runtime/1"
 const ALLOWED = new Set(["websearch", "webfetch"])
 

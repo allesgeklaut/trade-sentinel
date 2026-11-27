@@ -34,7 +34,10 @@ The application uses the V2 HTTP API, not a V1 SDK or OpenAI endpoint.
   plugin before submitting a prompt. A missing/broken plugin fails closed.
   API startup is asynchronous: wait for the supplied readiness check.
 
-`runtime/Dockerfile` pins the official **V2.3.0 Linux x64** release and checksum.
+`runtime/Dockerfile` pins the official **V2.4.2 Linux x64** release and checksum
+(the pinned version is the single source of truth: `runtime/Dockerfile`'s
+`ARG OPENCODE_VERSION`, read at runtime by `tests/test_opencode_runtime_e2e.py`,
+which verifies exactly that binary).
 `runtime/compose.example.yml` is an optional, separate example: non-root,
 read-only filesystem, no capabilities, no public port, empty workspace,
 dedicated state volume, and no application checkout/developer HOME mounts.
@@ -60,7 +63,7 @@ Provide only:
 For an eventual isolated build, from the repository root:
 
 ```sh
-docker build -f runtime/Dockerfile -t trade-opencode:2.3.0 .
+docker build -f runtime/Dockerfile -t trade-opencode:2.4.2 .
 ```
 
 Attach FastAPI and the runtime to the same private network and mount the

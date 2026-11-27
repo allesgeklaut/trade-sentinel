@@ -1,8 +1,8 @@
 FROM debian:bookworm-slim AS download
-ARG OPENCODE_VERSION=2.3.0
+ARG OPENCODE_VERSION=2.4.2
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
 RUN curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" -o /opencode.tar.gz \
-    && echo "fc0f81522aceeabac47693d88389efa2bc517ce74c2c38fd6967819fcc6e4d3b  /opencode.tar.gz" | sha256sum -c - \
+    && echo "452912288f934d1771bd5bd0d8611ba3a6adc3db3ac3333c37facf373770ba66  /opencode.tar.gz" | sha256sum -c - \
     && tar -xzf /opencode.tar.gz -C /usr/local/bin
 
 FROM python:3.13-slim-bookworm
