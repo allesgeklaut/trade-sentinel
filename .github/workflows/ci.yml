@@ -30,3 +30,19 @@ jobs:
         run: uv run ruff check app tests
       - name: Run tests
         run: uv run pytest -q
+      # Real-binary runtime contract test (loopback fake providers, no
+      # credentials, ~25s). Version + checksum come from runtime/Dockerfile —
+      # the same single source the test asserts against — so CI verifies
+      # exactly the binary the runtime image ships.
+      - name: Install pinned OpenCode binary
+        run: |
+          version=$(sed -n 's/^ARG OPENCODE_VERSION=//p' runtime/Dockerfile)
+          hash=$(sed -n 's/.*echo "\([0-9a-f]\{64\}\)  .*/\1/p' runtime/Dockerfile)
+          curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz" -o /tmp/opencode.tar.gz
+          echo "${hash}  /tmp/opencode.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/opencode.tar.gz -C /usr/local/bin
+          opencode --version
+      - name: Runtime e2e (real binary, loopback fixtures)
+        env:
+          TS_OPENCODE_E2E: "1"
+        run: uv run pytest -q tests/test_opencode_runtime_e2e.py

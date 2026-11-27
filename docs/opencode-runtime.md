@@ -32,7 +32,11 @@ The application uses the V2 HTTP API, not a V1 SDK or OpenAI endpoint.
   not a whole-research wall-clock budget.
 - Python requires marker agents plus the exclusive active custom restriction
   plugin before submitting a prompt. A missing/broken plugin fails closed.
-  API startup is asynchronous: wait for the supplied readiness check.
+  API startup is asynchronous: wait for the supplied readiness check. In
+  V2.4.2 the agent/plugin listings converge a few seconds after the HTTP
+  listener opens (an empty `/api/agent` right after startup is transient),
+  so `runtime/healthcheck.py` polls its strict assertions until a deadline
+  below the deployment healthcheck timeout.
 
 `runtime/Dockerfile` pins the official **V2.4.2 Linux x64** release and checksum
 (the pinned version is the single source of truth: `runtime/Dockerfile`'s
@@ -143,6 +147,13 @@ gates without an external search URL, nightly ledger/JSONL persistence, and
 dedupe. The test plugin replaces only the search provider executors, retaining
 actual built-in search selection/tool execution and the webfetch reader.
 
+CI runs this suite on every PR/main build: it installs the binary pinned by
+`runtime/Dockerfile` (parsing that ARG and checksum from the file, so it
+verifies exactly the image payload). `runtime/upgrade.sh` performs the pin
+bump (newest `v2.*` tag — never the `/releases/latest` API, which reports the
+1.x line — fresh checksum, rewrites all pinned version strings), while the
+verification commands stay a separate explicit step before committing.
+
 The fixture reports **synthetic** usage (not a paid evaluation):
 one chat = 10 input / 4 output tokens; a three-step research consult =
 30 input / 12 output tokens; reported fixture cost = $0.
@@ -187,6 +198,9 @@ Usage totals now sum V2's disjoint uncached-input, visible-output, reasoning,
 cache-read and cache-write buckets; prior totals omitted reasoning/cache.
 The updated image also built and passed its healthcheck with non-root UID,
 read-only root and `--network none`; that check makes no inference/search calls.
+On 2026-11-27 the V2.4.2 image was built and readiness-smoked the same way;
+the first strict agent-set assertion transiently failed inside the startup
+convergence window, which led to the polling healthcheck described above.
 
 Run `tests/test_sellreview.py` serially: its seed helper deletes/recreates a
 fixed scratch database outside pytest's basetemp. Two concurrent suites can
