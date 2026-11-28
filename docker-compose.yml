@@ -15,6 +15,9 @@ services:
       # TWELVE_DATA_API_KEY_FILE (below) — the key is NOT copied into any
       # env file.
       - /opt/secrets/twelvedata.key:/run/secrets/twelvedata.key:ro
+      # OpenCode runtime Basic-auth password (mount only when the runtime
+      # service stanza below is activated):
+      # - /opt/secrets/trade-opencode-password:/run/secrets/trade-opencode-password:ro
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
@@ -33,8 +36,45 @@ services:
     networks:
       - default
       - stacks-shared
+  # --- OpenCode V2 inference runtime (the app's only LLM backend) ---------
+  # Commented = inactive: the app fails closed until this is activated.
+  # 1. Build the pinned image from the repo root:
+  #      docker build -f runtime/Dockerfile -t trade-opencode:2.4.2 .
+  # 2. Create the dedicated runtime password file (never reuse a developer
+  #    or gateway secret):
+  #      printf '%s\n' 'choose-a-dedicated-password' > /opt/secrets/trade-opencode-password \
+  #        && chmod 600 /opt/secrets/trade-opencode-password
+  # 3. Set SENTINEL_LLM_URL / SENTINEL_LLM_API_KEY in .env (approved local
+  #    inference gateway; key restricted server-side to the approved alias).
+  # 4. Uncomment this stanza AND the password mount under trade-sentinel
+  #    volumes AND the trade_opencode_state volume below.
+  # trade-opencode:
+  #   image: trade-opencode:2.4.2
+  #   container_name: trade-opencode
+  #   restart: unless-stopped
+  #   read_only: true
+  #   user: "10001:10001"
+  #   cap_drop: [ALL]
+  #   security_opt: ["no-new-privileges:true"]
+  #   environment:
+  #     - SENTINEL_HOST=0.0.0.0
+  #     - SENTINEL_PORT=4096
+  #     - SENTINEL_LLM_URL=${SENTINEL_LLM_URL:?approved local gateway URL required}
+  #     - SENTINEL_MODEL_ID=deepseek-v4.1-flash-mistral
+  #     - SENTINEL_LLM_API_KEY=${SENTINEL_LLM_API_KEY:?dedicated restricted gateway key required}
+  #     - SENTINEL_PASSWORD_FILE=/run/secrets/trade-opencode-password
+  #   volumes:
+  #     - /opt/secrets/trade-opencode-password:/run/secrets/trade-opencode-password:ro
+  #     - trade_opencode_state:/state
+  #   tmpfs: ["/workspace:uid=10001,gid=10001", "/tmp:uid=10001,gid=10001"]
+  #   healthcheck:
+  #     test: ["CMD", "python", "/runtime/healthcheck.py"]
+  #     interval: 15s
+  #     timeout: 10s
+  #     retries: 3
 volumes:
   trade_sentinel_data:
+  # trade_opencode_state: {}
 
 networks:
   stacks-shared:

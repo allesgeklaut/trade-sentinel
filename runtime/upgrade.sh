@@ -32,9 +32,9 @@ trap 'rm -f "$TARBALL"' EXIT
 curl -fsSL "https://github.com/anomalyco/opencode/releases/download/${NEW_TAG}/opencode-linux-x64.tar.gz" -o "$TARBALL"
 CHECKSUM=$(sha256sum "$TARBALL" | cut -d' ' -f1)
 
-sed -i "s/^ARG OPENCODE_VERSION=.*/ARG OPENCODE_VERSION=${NEW_VERSION}/" runtime/Dockerfile
-sed -i "s/\"\([0-9a-f]\{64\}\)  \/opencode.tar.gz\"/\"${CHECKSUM}  \/opencode.tar.gz\"/" runtime/Dockerfile
-sed -i "s/trade-opencode:${OLD_VERSION}/trade-opencode:${NEW_VERSION}/g" runtime/compose.example.yml docs/opencode-runtime.md
+sed -i "s/^ARG OPENCODE_VERSION=.*/ARG OPENCODE_VERSION=${NEW_VERSION}/" runtime/Dockerfile runtime/e2e.Dockerfile
+sed -i "s/\"\([0-9a-f]\{64\}\)  \/opencode.tar.gz\"/\"${CHECKSUM}  \/opencode.tar.gz\"/" runtime/Dockerfile runtime/e2e.Dockerfile
+sed -i "s/trade-opencode:${OLD_VERSION}/trade-opencode:${NEW_VERSION}/g" runtime/compose.example.yml docs/opencode-runtime.md docker-compose.yml
 sed -i "s/OpenCode V${OLD_VERSION} plugin/OpenCode V${NEW_VERSION} plugin/" runtime/plugin/index.ts
 
 echo "pinned ${OLD_VERSION} -> ${NEW_VERSION} (sha256 ${CHECKSUM})"

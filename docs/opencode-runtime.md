@@ -45,7 +45,7 @@ which verifies exactly that binary).
 `runtime/compose.example.yml` is an optional, separate example: non-root,
 read-only filesystem, no capabilities, no public port, empty workspace,
 dedicated state volume, and no application checkout/developer HOME mounts.
-It is not included in the existing deployment compose file.
+The deployment docker-compose.yml instead carries a commented activation stanza for this service: an operator uncomments it, creates the password file, provides the approved gateway URL/key, and mounts the password read-only into the app; until then the app fails closed.
 
 The Docker image is x64-only; porting to ARM requires the matching release
 artifact/checksum. The image was built and readiness-smoked as UID 10001 with
@@ -149,10 +149,15 @@ actual built-in search selection/tool execution and the webfetch reader.
 
 CI runs this suite on every PR/main build: it installs the binary pinned by
 `runtime/Dockerfile` (parsing that ARG and checksum from the file, so it
-verifies exactly the image payload). `runtime/upgrade.sh` performs the pin
+verifies exactly the image payload). The same suite also runs fully inside a
+container — `runtime/e2e.Dockerfile` (same pinned binary, same slim-bookworm
+base as the runtime/app images, dev deps from `uv.lock`) with the repo
+bind-mounted and `--network none`, proving no call leaves the machine; this
+variant needs no local OpenCode install. `runtime/upgrade.sh` performs the pin
 bump (newest `v2.*` tag — never the `/releases/latest` API, which reports the
-1.x line — fresh checksum, rewrites all pinned version strings), while the
-verification commands stay a separate explicit step before committing.
+1.x line — fresh checksum, rewrites all pinned version strings including both
+Dockerfiles), while the verification commands stay a separate explicit step
+before committing.
 
 The fixture reports **synthetic** usage (not a paid evaluation):
 one chat = 10 input / 4 output tokens; a three-step research consult =
