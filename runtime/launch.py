@@ -11,17 +11,17 @@ from pathlib import Path
 
 
 def configuration():
-    model = os.environ.get("SENTINEL_MODEL_ID", "deepseek-v4.1-flash-mistral")
+    model = os.environ.get("SENTINEL_MODEL_ID", "deepseek-v4.1-flash")
     if not model:
         raise ValueError("SENTINEL_MODEL_ID must not be empty")
-    # The explicitly approved local aliases. The Mistral-hosted DeepSeek Flash
-    # default and the local Qwen rollbacks are operator-approved; anything with
-    # a mistral/exa route name outside this set stays unavailable.
-    approved = {"deepseek-v4.1-flash-mistral", "qwen3.8-27b",
-                "qwen3.8-27b-abliterated", "bolt"}
+    # The explicitly approved gateway aliases, served by the LAN LiteLLM
+    # proxy: deepseek-v4.1-flash rides the remote OpenCode Go route, the
+    # others are local GPU models. Spend control is the gateway key's
+    # server-side model restriction; an explicit unapproved alias (isolated
+    # fixtures / operator override) is registered alongside the approved set.
+    approved = {"deepseek-v4.1-flash", "qwen3.8-27b",
+                "qwen3.8-27b-abliterated", "qwen3.8-flash-next", "bolt"}
     if model not in approved:
-        if any(x in model.lower() for x in ("mistral", "exa")):
-            raise ValueError("Only the explicitly approved local model is permitted")
         # An explicit custom alias (isolated fixtures / operator override) is
         # registered alongside the approved set.
         approved.add(model)
@@ -31,19 +31,22 @@ def configuration():
     allowed = ["websearch", "webfetch"]
     deny = {"action": "*", "resource": "*", "effect": "deny"}
     # Thinking effort is the model VARIANT (#id). Explicit variants pin each
-    # route's real server vocabulary: the Mistral route rejects "medium" (takes
-    # none | low | high | xhigh | max) and llama-server takes low | medium |
-    # high | xhigh. Bolt disables thinking via its chat template instead.
+    # route's real server vocabulary: the DeepSeek Flash OpenCode Go route takes
+    # none | low | medium | high | xhigh | max (probe-verified 2026-11-28;
+    # re-verify with a 1-token probe after any gateway change); the
+    # llama-server-family local routes take low | medium | high | xhigh. Bolt
+    # disables thinking via its chat template instead.
     def _effort_variants(values):
         return [{"id": value, "settings": {"reasoningEffort": value}}
                 for value in values]
 
     variant_map = {
-        "deepseek-v4.1-flash-mistral": _effort_variants(
-            ["none", "low", "high", "xhigh", "max"]),
+        "deepseek-v4.1-flash": _effort_variants(
+            ["none", "low", "medium", "high", "xhigh", "max"]),
         "qwen3.8-27b": _effort_variants(["low", "medium", "high", "xhigh"]),
         "qwen3.8-27b-abliterated": _effort_variants(
             ["low", "medium", "high", "xhigh"]),
+        "qwen3.8-flash-next": _effort_variants(["low", "medium", "high", "xhigh"]),
         # A thinking model: explicit on/off variants — #think keeps its native
         # reasoning (the server default), #none disables it via the chat
         # template for fast tool-heavy chat turns.

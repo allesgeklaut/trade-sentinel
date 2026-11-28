@@ -11,7 +11,7 @@ services:
       SENTINEL_HOST: "0.0.0.0"
       SENTINEL_PORT: "4096"
       SENTINEL_LLM_URL: "${SENTINEL_LLM_URL:?approved local proxy URL required}"
-      SENTINEL_MODEL_ID: "deepseek-v4.1-flash-mistral"
+      SENTINEL_MODEL_ID: "deepseek-v4.1-flash"
       SENTINEL_LLM_API_KEY: "${SENTINEL_LLM_API_KEY:?dedicated restricted proxy key required}"
       SENTINEL_PASSWORD_FILE: "/run/secrets/runtime-password"
       # Keyless built-in websearch (random) and webfetch; no search keys or MCP.

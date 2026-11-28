@@ -239,7 +239,7 @@ def test_render_prompt_byte_identical(tape, replayed):
     assert "CONFIRM" in p1[0]["content"] and "DEFER" in p1[0]["content"]
     assert "fail-safe" in p1[0]["content"].lower() or "FAIL-SAFE" in p1[0]["content"]
     # recorded config constants travel with the module, never called
-    assert sellshadow.MODEL_ID == "deepseek-v4.1-flash-mistral"
+    assert sellshadow.MODEL_ID == "deepseek-v4.1-flash"
     assert sellshadow.TEMPERATURE == 0.0
 
 

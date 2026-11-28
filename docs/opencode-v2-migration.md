@@ -19,7 +19,7 @@ Activation is explicit and **not a deployment performed by this change**:
 
 1. Provision and verify the isolated runtime, with dedicated authentication.
 2. New setups: `.env.example` now ships the OpenCode entry with
-   `sentinel-local/deepseek-v4.1-flash-mistral#low` (thinking effort = the
+   `sentinel-local/deepseek-v4.1-flash#low` (thinking effort = the
    `#variant`, switchable in the dashboard). Existing deployments keep their
    persisted selection; any entry whose `type` is not `opencode` is skipped at
    startup with a warning, so there is no non-OpenCode backend to fall back to.
@@ -72,7 +72,7 @@ injected test transports remain supported.
 - There is no automatic paid-provider failover.
 
 The user authorized small live local-Qwen and built-in keyless search checks,
-not keyed Exa API evaluations or expensive Mistral calls. Automated tests use
+not keyed Exa API evaluations or expensive remote-route calls. Automated tests use
 loopback fixtures only. The runtime excludes search API keys. (Historical: the
 legacy research path removed on 2026-11-16 could default to keyed Exa; native
 research never uses it.)

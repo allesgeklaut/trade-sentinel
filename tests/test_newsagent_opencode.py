@@ -1,7 +1,7 @@
 """Offline tests for the OpenCode-only newsagent (app/newsagent.py).
 
 The adapter (``app.opencode_backend.run_research``) is mocked: no live
-provider, no external search service, no Exa/Mistral spend. This file
+provider, no external search service, no keyed-search or paid-route spend. This file
 pins the native branch's backend selection, the frozen prompt + the
 unchanged verdict/fail-safe parser, the strict tool-trace audit, and the
 additive ``usage`` / ``session_id`` audit fields.

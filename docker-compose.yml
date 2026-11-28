@@ -60,7 +60,7 @@ services:
   #     - SENTINEL_HOST=0.0.0.0
   #     - SENTINEL_PORT=4096
   #     - SENTINEL_LLM_URL=${SENTINEL_LLM_URL:?approved local gateway URL required}
-  #     - SENTINEL_MODEL_ID=deepseek-v4.1-flash-mistral
+  #     - SENTINEL_MODEL_ID=deepseek-v4.1-flash
   #     - SENTINEL_LLM_API_KEY=${SENTINEL_LLM_API_KEY:?dedicated restricted gateway key required}
   #     - SENTINEL_PASSWORD_FILE=/run/secrets/trade-opencode-password
   #   volumes:

@@ -7,7 +7,7 @@ the ``LLM_BACKENDS`` JSON env var, e.g.::
 
     LLM_BACKENDS=[
       {"name":"OpenCode","type":"opencode","url":"http://trade-opencode:4096",
-       "model":"sentinel-local/deepseek-v4.1-flash-mistral#high",
+       "model":"sentinel-local/deepseek-v4.1-flash#high",
        "api_key_file":"/run/secrets/runtime-password"}
     ]
 

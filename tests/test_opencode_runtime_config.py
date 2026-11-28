@@ -17,14 +17,18 @@ def test_only_explicit_local_model_and_keyless_random_search():
     config = configuration()
     assert set(config["providers"]) == {"sentinel-local"}
     models = config["providers"]["sentinel-local"]["models"]
-    assert set(models) == {"deepseek-v4.1-flash-mistral", "qwen3.8-27b",
-                           "qwen3.8-27b-abliterated", "bolt"}
-    assert config["model"] == "sentinel-local/deepseek-v4.1-flash-mistral"
+    assert set(models) == {"deepseek-v4.1-flash", "qwen3.8-27b",
+                           "qwen3.8-27b-abliterated", "qwen3.8-flash-next",
+                           "bolt"}
+    assert config["model"] == "sentinel-local/deepseek-v4.1-flash"
     # Thinking effort is the variant; each route's real server vocabulary is
-    # pinned (the Mistral route rejects "medium", llama-server takes xhigh).
-    assert [v["id"] for v in models["deepseek-v4.1-flash-mistral"]["variants"]] == [
-        "none", "low", "high", "xhigh", "max"]
+    # pinned (the OpenCode Go route vocabulary — probe-verified 2026-11-28;
+    # llama-server takes xhigh).
+    assert [v["id"] for v in models["deepseek-v4.1-flash"]["variants"]] == [
+        "none", "low", "medium", "high", "xhigh", "max"]
     assert [v["id"] for v in models["qwen3.8-27b"]["variants"]] == [
+        "low", "medium", "high", "xhigh"]
+    assert [v["id"] for v in models["qwen3.8-flash-next"]["variants"]] == [
         "low", "medium", "high", "xhigh"]
     assert [v["id"] for v in models["bolt"]["variants"]] == ["think", "none"]
     assert models["bolt"]["variants"][1]["body"] == {
@@ -46,15 +50,16 @@ def test_only_explicit_local_model_and_keyless_random_search():
         ]
 
 
-def test_custom_aliases_are_registered_but_paid_routes_stay_blocked(monkeypatch):
-    monkeypatch.setenv("SENTINEL_MODEL_ID", "fixture-model")
+def test_explicit_unapproved_alias_is_registered_alongside_the_approved_set(monkeypatch):
+    # Spend control is the gateway key's server-side model restriction: an
+    # explicit unapproved alias registers, it is not rejected here.
+    monkeypatch.setenv("SENTINEL_MODEL_ID", "glm-5.3-flash")
     config = configuration()
-    assert "fixture-model" in config["providers"]["sentinel-local"]["models"]
-    # An approved alias is registered even when it is not the default.
-    assert "bolt" in config["providers"]["sentinel-local"]["models"]
-    monkeypatch.setenv("SENTINEL_MODEL_ID", "glm-5.3-flash-mistral")
-    with pytest.raises(ValueError, match="approved local model"):
-        configuration()
+    models = config["providers"]["sentinel-local"]["models"]
+    assert set(models) == {"deepseek-v4.1-flash", "qwen3.8-27b",
+                           "qwen3.8-27b-abliterated", "qwen3.8-flash-next",
+                           "bolt", "glm-5.3-flash"}
+    assert config["model"] == "sentinel-local/glm-5.3-flash"
 
 
 def test_old_mcp_environment_cannot_enable_mcp(monkeypatch):
@@ -62,12 +67,6 @@ def test_old_mcp_environment_cannot_enable_mcp(monkeypatch):
     monkeypatch.setenv("SENTINEL_MCP_URL", "http://fixture/mcp")
     monkeypatch.setenv("SENTINEL_RESEARCH_APPROVED", "1")
     assert "mcp" not in configuration()
-
-
-def test_expensive_model_not_available_by_accident(monkeypatch):
-    monkeypatch.setenv("SENTINEL_MODEL_ID", "expensive-mistral-route")
-    with pytest.raises(ValueError, match="approved local model"):
-        configuration()
 
 
 def test_launcher_does_not_forward_search_keys_or_developer_home(monkeypatch, tmp_path):

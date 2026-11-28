@@ -59,8 +59,8 @@ Provide only:
 
 | Variable | Purpose |
 | --- | --- |
-| `SENTINEL_LLM_URL` | Approved **local inference gateway** base URL ending `/v1`, not a direct on-demand llama-server port. |
-| `SENTINEL_MODEL_ID` | Approved gateway alias selecting the runtime default: `deepseek-v4.1-flash-mistral` (the shipped default), `qwen3.8-27b`, `qwen3.8-27b-abliterated`, `bolt`. All four are registered for dashboard selection; a custom explicit alias (isolated fixtures) is registered alongside them, but unapproved `mistral`/`exa` route names are rejected. |
+| `SENTINEL_LLM_URL` | Approved **local inference gateway** base URL ending `/v1`, not a direct on-demand llama-server port. On this stack: the LAN LiteLLM proxy, `http://192.168.0.46:4000/v1` — the litellm service is not on the stacks-shared network, so containers use the host LAN IP endpoint. Local GPU routes are cold-started on demand by the idle manager (one tenant at a time); chat/research timeouts already tolerate the boot delay. |
+| `SENTINEL_MODEL_ID` | Approved gateway alias selecting the runtime default: `deepseek-v4.1-flash` (the shipped default, served via the remote OpenCode Go route through LiteLLM), `qwen3.8-27b`, `qwen3.8-27b-abliterated`, `qwen3.8-flash-next`, `bolt`. All five are registered for dashboard selection; a custom explicit alias (isolated fixtures) is registered alongside them. Spend control is the gateway key's server-side model restriction — prefer a LiteLLM virtual key limited to these aliases. |
 | `SENTINEL_LLM_API_KEY` | Dedicated gateway key restricted server-side to that alias. Never mount developer credentials. |
 | `SENTINEL_PASSWORD_FILE` | Dedicated runtime HTTP Basic password file; also mount it read-only in FastAPI. |
 
@@ -80,13 +80,14 @@ models per backend, the thinking-effort menu lists the selected model's
 variants; the UI posts the combined `provider/model#variant` ref. The choice
 is persisted per backend, and applied natively by the runtime's variant
 settings:
-`#none/#low/#high/#xhigh/#max` for DeepSeek Flash (the Mistral route rejects
-`medium` — re-verified by a 1-token probe), `#low/#medium/#high/#xhigh` for
-local Qwen, `#think` (native reasoning on) / `#none` (off) for bolt.
+`#none/#low/#medium/#high/#xhigh/#max` for DeepSeek Flash (probe-verified on
+the OpenCode Go route 2026-11-28; re-verify after any gateway change),
+`#low/#medium/#high/#xhigh` for local Qwen (qwen3.8-flash-next shares this
+vocabulary), `#think` (native reasoning on) / `#none` (off) for bolt.
 The adapter requires an explicit variant; no separate effort override rides
 the wire when a variant is selected (the global `LLM_REASONING_EFFORT`
 applies only to variant-less models). The shipped new-setup default is
-OpenCode + `sentinel-local/deepseek-v4.1-flash-mistral#low`; existing
+OpenCode + `sentinel-local/deepseek-v4.1-flash#low`; existing
 persisted selections are preserved.
 The container has no published port, but needs outbound HTTPS for keyless
 search and public article reads. Connect the approved inference gateway on the
@@ -122,7 +123,7 @@ are unchanged. Every research record uses `news_source: "opencode-keyless"` and
 each search trace includes `search_provider`.
 
 Tests must not accidentally call shared keyed search providers or expensive
-Mistral. Only small, explicitly authorized live local-model/keyless smoke tests
+remote routes. Only small, explicitly authorized live local-model/keyless smoke tests
 have been performed. A local gateway can still expose paid model aliases.
 
 ## Verification and usage
@@ -217,6 +218,14 @@ Before this keyless-search change, the full run completed in 640.24s with
 another regression run overlapped. A subsequent isolated serial rerun of
 `tests/test_sellreview.py` passed **all 26 tests**. The full-suite invocation
 itself was not green; the serial rerun verifies the affected test file.
+
+2026-11-28: an authorized seven-call, one-token probe ran
+`deepseek-v4.1-flash` through the LAN LiteLLM gateway (OpenCode Go route):
+the control call plus all six `reasoning_effort` values (none/low/medium/
+high/xhigh/max) answered HTTP 200, with usage reporting reasoning tokens 0
+for `#none` and 10-13 otherwise — the effort field is honored, not ignored.
+`#medium` joins the DeepSeek menu; it was previously excluded only because
+the retired Mistral route rejected it.
 
 ## Operational boundaries
 

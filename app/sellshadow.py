@@ -155,7 +155,7 @@ PROMPT_VERSION = "sellshadow/1"
 
 # Recorded configuration constants — the authorized model is NEVER called in
 # this slice (offline-only); the id and temperature travel with every output.
-MODEL_ID = "deepseek-v4.1-flash-mistral"
+MODEL_ID = "deepseek-v4.1-flash"
 TEMPERATURE = 0.0
 
 # Predeclared counterfactual rule (module constants, declared in outputs).
