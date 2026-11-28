@@ -244,3 +244,9 @@ V2 endpoints are experimental. Pin the runtime, rerun the real-binary fixture
 suite before upgrades, and do not infer semantics from names: in V2.3.0 a tool
 part's `executed: false` can mean a **successful runtime tool** execution; terminal
 tool state/result provides the execution audit.
+
+- Chat/research streaming fails closed on transport silence: a single SSE
+  read waits at most 60s (`SSE_READ_TIMEOUT_S` in the adapter) even though a
+  call's total budget is `LLM_TIMEOUT_SECONDS` (default 1200s) — a model step
+  that produces no SSE bytes for 60s mid-stream surfaces as a transport error,
+  not a silent hang.

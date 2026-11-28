@@ -92,13 +92,10 @@ RESEARCH_AGENT = "trade-research"
 TRADE_SENTINEL_METADATA_KEY = "trade_sentinel"
 
 DEFAULT_TIMEOUT_S = 120.0
-# Research has no whole-run budget.  This is the matching-session idle window:
-# 1200 s mirrors the legacy per-turn HTTP read bound
-# (settings.llm_timeout_seconds) without capping the total run.
-DEFAULT_RESEARCH_TIMEOUT_S = 1200.0
 FETCH_MODELS_TIMEOUT_S = 30.0
 CLEANUP_TIMEOUT_S = 5.0
 AUDIT_TIMEOUT_S = 2.0
+# Per-SSE-read idle bound; a streaming call's total budget is llm_timeout_seconds (default 1200 s).
 SSE_READ_TIMEOUT_S = 60.0
 
 MAX_SSE_LINE_BYTES = 1_000_000
@@ -2294,7 +2291,6 @@ async def run_research(
 
 __all__ = [
     "CHAT_AGENT",
-    "DEFAULT_RESEARCH_TIMEOUT_S",
     "DEFAULT_TIMEOUT_S",
     "OPENCODE_BASIC_USERNAME",
     "OpenCodeBackendError",

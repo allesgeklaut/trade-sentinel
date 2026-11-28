@@ -106,7 +106,7 @@ def configuration():
         },
     }
     # No search API keys or developer credentials are forwarded. The three
-    # allowlisted built-in providers implement keyless access in V2.3.0.
+    # allowlisted built-in providers implement keyless access in V2.4.2.
     # Random selection is sticky per session, with native 429-only failover.
     return config
 

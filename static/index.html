@@ -2481,7 +2481,7 @@
         // + optional ticker Q&A) and "proposals" (sim manager chat with
         // confirm-before-execute proposal cards). The drawer works with no
         // LLM at all: the deterministic help below always renders.
-        const assistantState = { open: false, mode: 'explain' };
+        const assistantState = { open: false, mode: 'explain', usedOnce: false };
 
         // Short static context note per workspace, reusing the existing
         // glossary vocabulary — no new financial claims are invented here.
