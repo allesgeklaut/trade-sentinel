@@ -1976,7 +1976,7 @@
   "legacy_golden": {
     "provenance": {
       "baseline_index_sha256": "205f0f81036ae2a65b90b3ac946a3ae0981d4733c3768036a42330225b194661",
-      "baseline_workspace_css_sha256": "f70f06ac6c6d22c0e747f852f09b6190e657dfda62c7bf0f52163a0a424361f7",
+      "baseline_workspace_css_sha256": "f5d95023243e1e540b75a75ba0012a52861029f8c816e94b28351f6ed54c3751",
       "fixture_sha256": "640e9b964e653708e12b4665dd7683a5e15f8dde2870e75ec8383c2703d13747",
       "fixed_today": "2026-10-30",
       "capture_method": "DEV-ONLY, outside the committed tests: extracted the real legacy loadSimEquity/loadMonthlyEquity/loadDailyCoreEquity plus withLiveToday/mddOf from /tmp/opencode/phase3b-baseline/static/index.html, ran them with deterministic API/LightweightCharts/DOM stubs and a fixed Date, and recorded setData payloads. The committed tests only read the pinned values below; they never need /tmp.",
