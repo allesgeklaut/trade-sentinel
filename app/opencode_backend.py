@@ -485,20 +485,37 @@ async def _fetch_model_catalog(
     return catalog
 
 
+# Thinking-effort order for variant refs; unranked/custom variant ids sort
+# after every ranked one, alphabetically among themselves.
+_EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5, "think": 6}
+
+
 def _model_refs(catalog: list[dict[str, Any]]) -> list[str]:
     """Full selectable refs.  Models with variants expose ONLY variant refs so
     no caller can silently take a default variant."""
-    refs: set[str] = set()
+    # Base refs stay alphabetical while each base's variants follow the effort
+    # rank, so the dashboard's effort menu reads as a rising ramp; sorting the
+    # full "provider/model#variant" strings alphabetically was the bug.
+    grouped: dict[str, list[tuple[int, str]]] = {}
+    bare: set[str] = set()
     for model in catalog:
         if not model["enabled"]:
             continue
         base = f"{model['providerID']}/{model['id']}"
         variants = model["variants"]
         if variants:
-            refs.update(f"{base}#{variant}" for variant in variants)
+            grouped.setdefault(base, []).extend(
+                (_EFFORT_RANK.get(variant, len(_EFFORT_RANK)), variant)
+                for variant in variants
+            )
         else:
-            refs.add(base)
-    return sorted(refs)
+            bare.add(base)
+    refs: list[str] = []
+    for base in sorted(set(grouped) | bare):
+        if base in bare:
+            refs.append(base)
+        refs.extend(f"{base}#{variant}" for _, variant in sorted(grouped.get(base, [])))
+    return list(dict.fromkeys(refs))
 
 
 def _parse_model_ref(raw: str) -> ModelRef:

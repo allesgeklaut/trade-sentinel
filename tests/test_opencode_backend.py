@@ -106,6 +106,28 @@ def _model_catalog() -> list[dict[str, Any]]:
             "enabled": True,
             "limit": {"context": 1000, "output": 100},
         },
+        {
+            "id": "gamma",
+            "modelID": "gamma",
+            "providerID": "sentinel-local",
+            "name": "Gamma",
+            "type": "chat",
+            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+            # Deliberately scrambled: _model_refs must order them by effort.
+            "variants": [
+                {"id": "max"},
+                {"id": "none"},
+                {"id": "xhigh"},
+                {"id": "low"},
+                {"id": "medium"},
+                {"id": "high"},
+            ],
+            "time": {"released": 3},
+            "cost": [],
+            "status": "active",
+            "enabled": True,
+            "limit": {"context": 1000, "output": 100},
+        },
     ]
 
 
@@ -567,9 +589,15 @@ async def test_fetch_models_returns_full_provider_model_variant_refs(monkeypatch
     models = await ob.fetch_models(backend())
 
     assert models == [
-        "sentinel-local/alpha#high",
         "sentinel-local/alpha#medium",
+        "sentinel-local/alpha#high",
         "sentinel-local/beta",
+        "sentinel-local/gamma#none",
+        "sentinel-local/gamma#low",
+        "sentinel-local/gamma#medium",
+        "sentinel-local/gamma#high",
+        "sentinel-local/gamma#xhigh",
+        "sentinel-local/gamma#max",
     ]
     assert [request.url.path for request in runtime.requests] == [
         "/api/info", "/api/agent", "/api/plugin", "/api/model"]
