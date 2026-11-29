@@ -429,6 +429,14 @@
         }
 
         @media (max-width: 480px) {
+            /* iOS Safari auto-zooms when a focused form control computes < 16px; that zoom leaves the page visible around the viewport-fixed drawers. */
+            .ai-form input,
+            #svtxn-drawer select,
+            #svtxn-drawer input,
+            #svtxn-drawer textarea {
+                font-size: 16px
+            }
+
             header b {
                 font-size: 13px
             }
@@ -2536,6 +2544,40 @@
             }
         }
 
+        // Both drawers are viewport-fixed; on mobile the page behind them must
+        // not pan, so while a drawer is open the body is taken out of flow and
+        // the scroll offset is stashed in the inline top. The assistant and
+        // record-transaction drawers share this single lock, and it is only
+        // released once the LAST of the two has closed.
+        function lockPageScroll() {
+            if (document.body.dataset.drawerOpen) return;
+            // Read the offset BEFORE taking the body out of flow: applying
+            // position:fixed first zeroes the scroll offset we are about to stash.
+            const offset = window.scrollY;
+            document.body.dataset.drawerOpen = '1';
+            document.body.style.position = 'fixed';
+            document.body.style.top = '-' + String(offset) + 'px';
+            document.body.style.left = '0';
+            document.body.style.right = '0';
+        }
+
+        function unlockPageScroll() {
+            if (!document.body.dataset.drawerOpen) return;
+            const a = document.getElementById('assistant-drawer');
+            const s = document.getElementById('svtxn-drawer');
+            if (a && a.classList.contains('open')) return;
+            if (s && s.classList.contains('open')) return;
+            // Restore the scroll position stashed by lockPageScroll (the
+            // inline top is the negative of the offset taken at lock time).
+            const top = parseInt(document.body.style.top || '0', 10) || 0;
+            delete document.body.dataset.drawerOpen;
+            document.body.style.position = '';
+            document.body.style.top = '';
+            document.body.style.left = '';
+            document.body.style.right = '';
+            window.scrollTo(0, -top);
+        }
+
         function openAssistant(mode) {
             // Contextual default on the FIRST open of a page load: the Daily
             // Sim paper view starts in Paper-proposals mode, everything else
@@ -2555,6 +2597,7 @@
             if (drawer) {
                 drawer.classList.add('open');
                 drawer.setAttribute('aria-hidden', 'false');
+                lockPageScroll();
             }
             if (backdrop) backdrop.hidden = false;
             setAssistantMode(m);
@@ -2572,6 +2615,7 @@
                 drawer.setAttribute('aria-hidden', 'true');
             }
             if (backdrop) backdrop.hidden = true;
+            unlockPageScroll();
         }
 
         // "Explain This Screen" now opens the drawer in Explain mode with the
@@ -6063,6 +6107,7 @@
             if (drawer) {
                 drawer.classList.add('open');
                 drawer.setAttribute('aria-hidden', 'false');
+                lockPageScroll();
             }
             if (backdrop) backdrop.hidden = false;
             renderSavingsTxnFields(ticker);
@@ -6084,6 +6129,7 @@
                 drawer.setAttribute('aria-hidden', 'true');
             }
             if (backdrop) backdrop.hidden = true;
+            unlockPageScroll();
         }
         document.getElementById('svtxn-backdrop').addEventListener('click', () => closeSavingsTxn());
 
