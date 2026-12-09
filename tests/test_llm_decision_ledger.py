@@ -1,6 +1,6 @@
 """Offline tests for the LLM's frozen-decision ledger (session fill contract, rule 7).
 
-The LLM is ALWAYS stubbed — a fake ``httpx.AsyncClient`` exactly like
+The LLM is ALWAYS stubbed — a fake ``opencode_backend.chat`` exactly like
 ``tests/test_llm.py`` / ``tests/test_sim.py``, never a network call — and the
 database is in-memory SQLite, never the production DB.
 
@@ -19,7 +19,6 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 
-import httpx
 import pytest
 from sqlalchemy import StaticPool, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -77,42 +76,31 @@ def guard_state(monkeypatch, tmp_path):
 
 @pytest.fixture
 def llm_backend(monkeypatch, tmp_path):
-    """Configure a fake backend so the LLM paths reach the stubbed HTTP client."""
+    """Configure a fake OpenCode backend so the LLM paths reach the stubbed
+    adapter."""
     monkeypatch.setattr(sim.llm_mod.settings, "llm_backends", json.dumps([
-        {"name": "test", "type": "ollama", "url": "http://test:11434", "model": "m1"},
+        {"name": "test", "type": "opencode", "url": "http://test:4096",
+         "model": "sentinel-local/fixture-model#low", "api_key": "test-password"},
     ]))
     monkeypatch.setattr(sim.llm_mod, "_DEFAULT_STATE_FILE", tmp_path / "llm_state.json")
 
 
 def _stub_llm(monkeypatch, *contents: str) -> None:
-    """Stub ``llm_mod.chat`` by faking ``httpx.AsyncClient`` (no network).
+    """Stub ``llm_mod.chat`` at the OpenCode adapter boundary (no network).
 
     Responses are served in order; the last one repeats for any surplus call
     (e.g. the optional prose-summary second shot).
     """
+    from app import opencode_backend
+
     queue = list(contents)
 
-    class FakeResponse:
-        status_code = 200
+    async def fake_chat(backend, messages, **kwargs):
+        text = queue[0] if len(queue) == 1 else queue.pop(0)
+        return {"text": text, "backend": backend["name"],
+                "model": backend["model"], "reasoning": "", "tool_calls": []}
 
-        def json(self):
-            text = queue[0] if len(queue) == 1 else queue.pop(0)
-            return {"message": {"content": text}}
-
-    class FakeClient:
-        def __init__(self, *a, **k):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def post(self, *a, **k):
-            return FakeResponse()
-
-    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(opencode_backend, "chat", fake_chat)
 
 
 def _freeze_first_call_clock(monkeypatch, parse_time: datetime) -> None:

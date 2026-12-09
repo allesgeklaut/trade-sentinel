@@ -1,0 +1,41 @@
+# Optional standalone runtime only. NOT part of the deployment compose file.
+# Build from repo root: docker build -f runtime/Dockerfile -t trade-opencode:2.4.2 .
+# The container runs as uid 10001: host secret files must be readable by that
+# uid (e.g. setfacl -m u:10001:r <file>) — they are not owned by it.
+services:
+  trade-opencode:
+    image: trade-opencode:2.4.2
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SENTINEL_HOST: "0.0.0.0"
+      SENTINEL_PORT: "4096"
+      SENTINEL_LLM_URL: "${SENTINEL_LLM_URL:?approved local proxy URL required}"
+      SENTINEL_MODEL_ID: "deepseek-v4.1-flash"
+      SENTINEL_LLM_API_KEY_FILE: "/run/secrets/gateway-key"
+      SENTINEL_PASSWORD_FILE: "/run/secrets/runtime-password"
+      # Keyless built-in websearch (random) and webfetch; no search keys or MCP.
+    secrets: [runtime-password, gateway-key]
+    volumes: ["runtime-state:/state"]
+    tmpfs: ["/workspace:uid=10001,gid=10001", "/tmp:uid=10001,gid=10001"]
+    # Connect the app over a private network; no public or host port.
+    networks: [trade-llm]
+    pids_limit: 128
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "python", "/runtime/healthcheck.py"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+secrets:
+  runtime-password:
+    file: "${SENTINEL_PASSWORD_FILE:?dedicated password file required}"
+  gateway-key:
+    file: "${SENTINEL_LLM_API_KEY_FILE:?gateway key file required}"
+volumes:
+  runtime-state:
+networks:
+  # Outbound HTTPS is needed for keyless search and public article reads.
+  trade-llm: {}

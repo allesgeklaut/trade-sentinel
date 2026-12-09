@@ -181,6 +181,35 @@ FIXTURE = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 #     buildSavingsSeries math is covered by test_build_savings_series
 #     (hand-computed cases, including the zero/negative-contribution omission
 #     and the mirror's own-basis rule).
+#   - 2026-11-16 (OpenCode-only LLM wire): the two confirm() strings inside the
+#     pinned news-consult block were reworded from "live searxng news
+#     search/read calls" to "live keyless web research via the OpenCode
+#     runtime" (the searxng settings were removed; the runtime owns keyless
+#     web research). The block digest was re-pinned: sha256
+#     b2069893aebc1db817e3f14dddfb7ba42c8bfea4e8d0782cb9d7e4d839a248c4 (was
+#     5b4db3c641617c9e4f1365802659a6138b9a63965ee862eb7e79879debfe08b1).
+#     Intactness evidence: `git diff static/index.html` shows ONLY those two
+#     strings changed inside the block (lines 6442-6645); the mddOf sha256
+#     237c6ebde46f9af4c6078aec5511afa57805396a78dbcf462d2ba94c9e0641dd and the
+#     savings_block_all_functions_and_math sha256
+#     6438c993c37b72081c87e3b53880346dfab2672e66c36b8f76d704a4f983dd7a are
+#     UNCHANGED (byte-identical, recomputed after the edit); `node --check`
+#     passes on both extracted inline scripts of static/index.html.
+#
+# 2026-12-09 re-pin (owner order: the Savings graph defaults to the % view):
+#     the ONLY change inside the guarded Savings block is the savingsMode
+#     init comment + default ('eur' -> 'pct'). The <option selected> flip and
+#     the asset ?v= token bump (both tags -> 20261209a, unsticking device
+#     caches still holding the pre-full-height drawer CSS) live OUTSIDE every
+#     guard. Intactness evidence: the mddOf sha256
+#     237c6ebde46f9af4c6078aec5511afa57805396a78dbcf462d2ba94c9e0641dd and
+#     the news_consult_block sha256
+#     b2069893aebc1db817e3f14dddfb7ba42c8bfea4e8d0782cb9d7e4d839a248c4 are
+#     UNCHANGED (byte-identical, recomputed after the edit); `node --check`
+#     passes on both extracted inline scripts of static/index.html.
+#     savings_block_all_functions_and_math sha256
+#     f2e5800885d52955de848401a0b6f33eb034a9910e5341a597c7c3fd033a734e ->
+#     cd5e797c4345ea87a7952f004a8a91eebad0156ec79dce3e7046216d3bbb3f1e.
 # ---------------------------------------------------------------------------
 
 RESULT_PREFIX = "__PORTFOLIO_UI_RESULT__"

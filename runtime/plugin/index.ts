@@ -1,0 +1,98 @@
+// OpenCode V2.4.2 plugin. No npm dependencies or developer configuration.
+const MARKER = "trade-sentinel-runtime/1"
+const ALLOWED = new Set(["websearch", "webfetch"])
+
+export default {
+  id: "trade-sentinel-runtime",
+  async setup(ctx: any) {
+    const steps = new Map<string, number>()
+    await ctx.agent.transform((editor: any) => {
+      for (const agent of editor.list()) {
+        if (!["trade-chat", "trade-research"].includes(agent.id)) editor.remove(agent.id)
+      }
+      for (const id of ["trade-chat", "trade-research"]) {
+        editor.update(id, (agent: any) => { agent.description = MARKER })
+      }
+    })
+    await ctx.tool.transform((editor: any) => {
+      for (const tool of editor.list()) {
+        if (!ALLOWED.has(tool.id)) editor.remove(tool.id)
+      }
+    })
+    await ctx.session.hook("retry", (event: any) => {
+      event.decision = { retry: false }
+    })
+    await ctx.session.hook("title", (event: any) => { event.result = "Trade Sentinel" })
+    await ctx.session.hook("compaction", () => {
+      throw new Error("Trade Sentinel requires a fresh context; compaction is disabled")
+    })
+    await ctx.session.hook("context", (event: any) => {
+      if (!["trade-chat", "trade-research"].includes(event.agent)) {
+        throw new Error("Unapproved Trade Sentinel agent")
+      }
+      const original = event.messages
+      const index = original.findLastIndex((m: any) => m.metadata?.trade_sentinel)
+      if (index < 0) throw new Error("Trade Sentinel admission metadata is required")
+      const meta = original[index].metadata.trade_sentinel
+      if (!Array.isArray(meta.messages) || !meta.messages.length) {
+        throw new Error("Trade Sentinel message history is required")
+      }
+      const system: any[] = []
+      const messages: any[] = []
+      for (const message of meta.messages) {
+        if (!["system", "user", "assistant"].includes(message.role) ||
+            typeof message.content !== "string") {
+          throw new Error("Only text system/user/assistant history is supported")
+        }
+        const content = [{ type: "text", text: message.content }]
+        if (message.role === "system") system.push(...content)
+        else messages.push({ role: message.role, content })
+      }
+      // Preserve native tool calls/results after the admitted prompt. Never
+      // duplicate the input or flatten role boundaries into a user message.
+      event.messages = [...messages, ...original.slice(index + 1)]
+      event.system = system
+      // No system-prompt mutation: the application owns its prompts
+      // byte-for-byte. The built-in websearch/webfetch descriptions carry
+      // the usage semantics; proposal safety is enforced deterministically
+      // by the application regardless of what the model reads.
+      if (meta.temperature !== null && meta.temperature !== undefined) {
+        if (typeof meta.temperature !== "number" || !Number.isFinite(meta.temperature)) {
+          throw new Error("Invalid temperature")
+        }
+        event.options.temperature = meta.temperature
+        if (meta.temperature === 0) event.options.topP = 1
+      }
+      if (meta.reasoning_effort) event.options.reasoningEffort = meta.reasoning_effort
+      // Both agents share the same read-only web-search surface; the model
+      // decides whether to use it on each turn.
+      event.tools = Object.fromEntries(
+        Object.entries(event.tools).filter(([name]) => ALLOWED.has(name)),
+      )
+      if (![...ALLOWED].every((name) => event.tools[name])) {
+        throw new Error("Built-in search/reader unavailable")
+      }
+      {
+        const key = `${event.sessionID}:${original[index].id ?? index}`
+        const count = (steps.get(key) ?? 0) + 1
+        steps.set(key, count)
+        const guard = meta.hang_guard_turns ?? 50
+        if (!Number.isInteger(guard) || guard < 1 || guard > 50 || count > guard) {
+          throw new Error("Trade Sentinel tool-loop hang guard")
+        }
+      }
+    })
+    // Temporary sessions are removed by the app; discard their counters too.
+    const controller = new AbortController()
+    void (async () => {
+      for await (const event of ctx.event.subscribe({
+        types: ["session.deleted"], signal: controller.signal,
+      })) {
+        for (const key of steps.keys()) {
+          if (key.startsWith(`${event.data.sessionID}:`)) steps.delete(key)
+        }
+      }
+    })().catch(() => {})
+    return () => controller.abort()
+  },
+}

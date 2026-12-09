@@ -14,8 +14,7 @@ class Settings(BaseSettings):
     market_data_provider: str = "auto"
     twelve_data_api_key: str = ""
     # Path to a file holding the bare key (single source of truth, e.g. a
-    # read-only /opt/secrets mount). Used when TWELVE_DATA_API_KEY is empty,
-    # mirroring LITELLM_API_KEY_FILE for the LLM backends.
+    # read-only /opt/secrets mount). Used when TWELVE_DATA_API_KEY is empty.
     twelve_data_api_key_file: str = ""
     # Twelve Data Basic plan: 8 credits/min and 800/day. The limiter paces
     # requests to max_per_min and falls back to yfinance once the day's budget
@@ -27,36 +26,33 @@ class Settings(BaseSettings):
     # still listed here comes back on the next restart.
     watchlist: str = "AAPL,GC=F,ICLN,IFX.DE,MSFT,NVDA,SPCX,SPY,TSLA,URTH"
 
-    ollama_url: str = "http://host.docker.internal:11434"
-    ollama_model: str = ""  # set via .env, e.g. "qwen3:32b"
-    ollama_timeout_seconds: float = 1200.0
+    # Generic LLM read timeout in seconds, used by the OpenCode adapter as
+    # the default per-call read bound.
+    llm_timeout_seconds: float = 1200.0
 
     # Multi-backend LLM config. JSON list of {"name", "type", "url", "model"}
-    # where type is "ollama" (native /api/chat) or "openai" (OpenAI-compatible
-    # /v1/chat/completions, e.g. llama.cpp llama-server). When unset, the
-    # legacy OLLAMA_URL / OLLAMA_MODEL settings are used as a single backend.
+    # where type is "opencode" ONLY (the dedicated restricted V2 runtime).
+    # Non-opencode entries are skipped with a warning at startup. OpenCode
+    # model IDs include provider/model#variant; api_key is its dedicated
+    # runtime password, NEVER a provider key. When unset there are no
+    # backends: the dashboard shows none and the chat endpoints fail with
+    # "No LLM backend configured".
     llm_backends: str = ""
     llm_state_file: str = "/data/llm_state.json"
-    # Reasoning effort for the LLM wire. On a backend that declares
-    # chat_template_kwargs (local vLLM / llama-server) it maps to the
-    # Qwen3 thinking budget (low | medium | high | xhigh); on strict
-    # OpenAI-schema backends it rides VERBATIM as reasoning_effort — the
-    # supported vocabulary is SERVER-SPECIFIC (the LAN proxy's Mistral
-    # route takes none | low | high | xhigh | max and rejects medium;
-    # OpenAI takes medium but not xhigh/max), so set a value your server
-    # supports. Empty = the plain path, no reasoning field.
+    # The runtime session location directory. Must match the runtime's
+    # SENTINEL_WORKSPACE. The container default is /workspace; a host-side
+    # runtime (tests, LAN trial instances) overrides it.
+    opencode_workspace_directory: str = "/workspace"
+    # Reasoning effort for the LLM wire. Applies ONLY when the selected
+    # OpenCode model has NO #variant (the variant owns the effort otherwise);
+    # the value rides VERBATIM and the runtime validates it. Empty = the
+    # plain path, no reasoning field.
     llm_reasoning_effort: str = ""
 
-    # --- SearXNG news search (optional) -------------------------------
-    searxng_url: str = ""  # e.g. "http://your-server-ip:8081"; empty = disabled
-    searxng_timeout: float = 10.0
-    # --- The shared searxng MCP tool server (the type-D material-news
-    # agent, app/newsagent.py; docs/sell-news-agent-design-2026-11-01.md).
-    # Base URL of the MCP (Streamable HTTP), e.g. "http://searxng-mcp:8808/mcp"
-    # on the stacks-shared docker network. Empty = the D step is disabled —
-    # the same convention as every integration.
-    searxng_mcp_url: str = ""
-    searxng_mcp_timeout_s: float = 30.0
+    # Enable manual/nightly type-D research on the selected OpenCode backend.
+    # No external search URL is needed. Default off prevents activation by
+    # model selection.
+    opencode_research_enabled: bool = False
     # Where the nightly type-D shadow news scan (app/newsagent.py, wired
     # into monthly.run_monthly_cycle) writes its artifacts — the JSONL
     # consult log + the run artifact. The container is read-only except

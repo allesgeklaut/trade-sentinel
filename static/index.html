@@ -429,6 +429,14 @@
         }
 
         @media (max-width: 480px) {
+            /* iOS Safari auto-zooms when a focused form control computes < 16px; that zoom leaves the page visible around the viewport-fixed drawers. */
+            .ai-form input,
+            #svtxn-drawer select,
+            #svtxn-drawer input,
+            #svtxn-drawer textarea {
+                font-size: 16px
+            }
+
             header b {
                 font-size: 13px
             }
@@ -963,6 +971,24 @@
         .explain-body {
             padding: 14px 18px;
             overflow-y: auto
+        }
+
+        .drawer-help-details {
+            border-bottom: 1px solid #12351c
+        }
+
+        .drawer-help-details summary {
+            cursor: pointer;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #318e43;
+            padding: 8px 0;
+            user-select: none
+        }
+
+        .drawer-help-details summary:hover {
+            color: #7aaa81
         }
 
         .glossary-intro {
@@ -1542,7 +1568,7 @@
             margin: 4px 0 8px
         }
     </style>
-    <link rel="stylesheet" href="workspace.css?v=20261103c">
+    <link rel="stylesheet" href="workspace.css?v=20261209a">
 
 </head>
 
@@ -1908,7 +1934,7 @@
                 <summary>Scope &amp; safety</summary>
                 <div class="toolbar-scope">Scope: ONE name per consult — the picker offers the UNION of both paper
                     books' positions (M = monthly, DC = daily-core; a name held in both is consulted once). Each
-                    consult runs ONE real agent run (real LLM + live searxng news search/read calls, ~1 minute at
+                    consult runs ONE real agent run (real LLM calls plus live keyless web research via the OpenCode runtime, ~1 minute at
                     the deployed low effort) and is recorded as a verdict (event <b>D:{ticker}:{as_of}:m</b>)
                     in the LLM sell ledger. With D execution enabled, EXIT verdicts can sell the consulted
                     paper positions on a later nightly cycle at an executable session open. The consult itself
@@ -2005,8 +2031,8 @@
                 <span style="flex:1"></span>
                 <label for="savings-mode" style="font-size:11px;color:#7aaa81;display:inline-flex;align-items:center;gap:6px">Value scale
                     <select id="savings-mode" onchange="setSavingsMode(this.value)">
-                        <option value="eur" selected>EUR — actual values, one shared axis</option>
-                        <option value="pct">% (each line vs its own basis, 100 = break-even)</option>
+                        <option value="eur">EUR — actual values, one shared axis</option>
+                        <option value="pct" selected>% (each line vs its own basis, 100 = break-even)</option>
                     </select>
                 </label>
                 <span id="sv-range-bar" style="display:inline-flex;gap:4px;margin-left:10px">
@@ -2300,8 +2326,14 @@
                         <option value="">loading models…</option>
                     </select>
                 </label>
-                <div class="toolbar-scope">Applies to new explanations and paper-manager chats. Changing the model does
-                    not rewrite recorded paper history or trigger a run.</div>
+                <label class="field-label settings-field" for="llm-effort"><span>Thinking effort</span>
+                    <select id="llm-effort" title="Thinking effort — the selected model's variant" onchange="switchLLMEffort()">
+                        <option value="">default</option>
+                    </select>
+                </label>
+                <div class="toolbar-scope">Applies to new explanations and paper-manager chats. The thinking effort is the
+                    selected model's variant (Flash: none–max, bolt: think/none, Qwen: low–xhigh). Changing the model or
+                    effort does not rewrite recorded paper history or trigger a run.</div>
             </section>
             <section class="sim-section">
                 <h3>SAFEGUARDS</h3>
@@ -2314,7 +2346,7 @@
                 <details class="info-fold">
                     <summary>Scope &amp; safety</summary>
                     <p class="toolbar-scope">Environment limits, scheduling and provider credentials are configured on the
-                        server; this slice exposes only the active LLM model here.</p>
+                        server; model and thinking effort (the model variant) are selected here.</p>
                 </details>
             </section>
             <section class="sim-section" id="settings-db">
@@ -2355,17 +2387,22 @@
         </div>
         <div id="assistant-mode-explain" class="drawer-mode" hidden>
             <div class="ai-header"><b>EXPLAIN</b>
-                <span class="ai-hint">Deterministic help always works — no LLM needed. Ask follow-up questions about
-                    <span id="ai-ticker">the selected stock</span> when a symbol is selected.</span>
+                <span class="ai-hint">Ask follow-up questions about
+                    <span id="ai-ticker">the selected stock</span> when a symbol is selected. The collapsed screen
+                    help below needs no LLM.</span>
             </div>
-            <div id="assistant-help" class="drawer-help"></div>
+            <details id="assistant-help-details" class="drawer-help-details">
+                <summary>Screen help &amp; key words (no LLM needed)</summary>
+                <div id="assistant-help" class="drawer-help"></div>
+            </details>
             <div id="ai-thread" class="ai-thread">
-                <div class="ai-empty">Select a symbol, then ask the local LLM for a read-only explanation.</div>
+                <div class="ai-empty">Select a symbol, then ask the assistant for a read-only explanation.</div>
             </div>
             <form id="ai-form" class="ai-form" onsubmit="return sendChat(event)">
                 <input id="ai-input" autocomplete="off" placeholder="Ask a follow-up question…" disabled>
                 <button id="ai-send" type="submit" disabled>Send</button>
                 <button id="ai-stop" type="button" onclick="stopChat()" disabled>Stop</button>
+                <button type="button" onclick="clearChat()" title="Clear conversation history">Clear</button>
             </form>
         </div>
         <div id="assistant-mode-proposals" class="drawer-mode" hidden>
@@ -2414,7 +2451,7 @@
          it without revalidating. A new HTML referencing a new URL forces the
          matching module to load. BUMP the token whenever portfolio.js or
          workspace.css changes (and keep both tags in step). -->
-    <script src="portfolio.js?v=20261103c"></script>
+    <script src="portfolio.js?v=20261209a"></script>
     <script>
         const GLOSSARY = {
             'close': 'Current closing price of the stock.',
@@ -2452,7 +2489,7 @@
         // + optional ticker Q&A) and "proposals" (sim manager chat with
         // confirm-before-execute proposal cards). The drawer works with no
         // LLM at all: the deterministic help below always renders.
-        const assistantState = { open: false, mode: 'explain' };
+        const assistantState = { open: false, mode: 'explain', usedOnce: false };
 
         // Short static context note per workspace, reusing the existing
         // glossary vocabulary — no new financial claims are invented here.
@@ -2507,20 +2544,60 @@
             }
         }
 
+        // Both drawers are viewport-fixed; on mobile the page behind them must
+        // not pan, so while a drawer is open the body is taken out of flow and
+        // the scroll offset is stashed in the inline top. The assistant and
+        // record-transaction drawers share this single lock, and it is only
+        // released once the LAST of the two has closed.
+        function lockPageScroll() {
+            if (document.body.dataset.drawerOpen) return;
+            // Read the offset BEFORE taking the body out of flow: applying
+            // position:fixed first zeroes the scroll offset we are about to stash.
+            const offset = window.scrollY;
+            document.body.dataset.drawerOpen = '1';
+            document.body.style.position = 'fixed';
+            document.body.style.top = '-' + String(offset) + 'px';
+            document.body.style.left = '0';
+            document.body.style.right = '0';
+        }
+
+        function unlockPageScroll() {
+            if (!document.body.dataset.drawerOpen) return;
+            const a = document.getElementById('assistant-drawer');
+            const s = document.getElementById('svtxn-drawer');
+            if (a && a.classList.contains('open')) return;
+            if (s && s.classList.contains('open')) return;
+            // Restore the scroll position stashed by lockPageScroll (the
+            // inline top is the negative of the offset taken at lock time).
+            const top = parseInt(document.body.style.top || '0', 10) || 0;
+            delete document.body.dataset.drawerOpen;
+            document.body.style.position = '';
+            document.body.style.top = '';
+            document.body.style.left = '';
+            document.body.style.right = '';
+            window.scrollTo(0, -top);
+        }
+
         function openAssistant(mode) {
-            // Contextual default: the Daily Sim paper view opens in
-            // Paper-proposals mode, everything else in Explain mode.
+            // Contextual default on the FIRST open of a page load: the Daily
+            // Sim paper view starts in Paper-proposals mode, everything else
+            // in Explain. Afterwards the drawer reopens in the mode the
+            // user last used, so "Assistant" returns to where they were.
             let m = mode;
             if (!m) {
-                m = (typeof navState !== 'undefined' && navState.workspace === 'paper'
-                    && navState.paperAccount === 'sim') ? 'proposals' : 'explain';
+                m = assistantState.usedOnce
+                    ? assistantState.mode
+                    : ((typeof navState !== 'undefined' && navState.workspace === 'paper'
+                        && navState.paperAccount === 'sim') ? 'proposals' : 'explain');
             }
+            assistantState.usedOnce = true;
             assistantState.open = true;
             const drawer = document.getElementById('assistant-drawer');
             const backdrop = document.getElementById('assistant-backdrop');
             if (drawer) {
                 drawer.classList.add('open');
                 drawer.setAttribute('aria-hidden', 'false');
+                lockPageScroll();
             }
             if (backdrop) backdrop.hidden = false;
             setAssistantMode(m);
@@ -2538,6 +2615,7 @@
                 drawer.setAttribute('aria-hidden', 'true');
             }
             if (backdrop) backdrop.hidden = true;
+            unlockPageScroll();
         }
 
         // "Explain This Screen" now opens the drawer in Explain mode with the
@@ -2616,7 +2694,7 @@
         function renderChat() {
             const thread = document.getElementById('ai-thread');
             if (chatState.messages.length === 0) {
-                thread.innerHTML = '<div class="ai-empty">Select a symbol, then ask Ollama for a read-only explanation.</div>';
+                thread.innerHTML = '<div class="ai-empty">Select a symbol, then ask the assistant for a read-only explanation.</div>';
                 return;
             }
             // Only auto-scroll if the user is already near the bottom; otherwise
@@ -2823,6 +2901,13 @@
                 chatAbortController.abort();
                 chatAbortController = null;
             }
+        }
+
+        function clearChat() {
+            // Abort any in-flight stream, then wipe the thread. The selected
+            // ticker stays; the next question starts a fresh thread.
+            stopChat();
+            resetChat();
         }
 
         async function sendChat(ev) {
@@ -3080,57 +3165,130 @@
 
         // --- LLM backend / model switcher ---
         let llmBackends = [];
+        let llmCatalog = [];  // [{name, bases: Map(baseModel -> [variants])}]
+
+        function llmBaseOf(ref) {
+            const s = String(ref || '');
+            const i = s.indexOf('#');
+            return i === -1 ? s : s.slice(0, i);
+        }
+
+        function llmVariantOf(ref) {
+            const s = String(ref || '');
+            const i = s.indexOf('#');
+            return i === -1 ? '' : s.slice(i + 1);
+        }
+
+        function llmLabel(ref) {
+            const s = String(ref || '');
+            return s.startsWith('sentinel-local/') ? s.slice('sentinel-local/'.length) : s;
+        }
 
         async function loadLLMModels() {
             const sel = document.getElementById('llm-model');
+            const eff = document.getElementById('llm-effort');
             try {
                 const st = await api('llm/status');
                 llmBackends = st.backends || [];
-                sel.innerHTML = '';
-                for (const b of llmBackends) {
-                    const opts = [];
-                    if (b.models && b.models.length) {
-                        for (const m of b.models) {
-                            opts.push(`<option value="${escapeHtml(b.name)}::${escapeHtml(m)}">${escapeHtml(b.name)} · ${escapeHtml(m)}</option>`);
+                llmCatalog = llmBackends.map(b => {
+                    const bases = new Map();
+                    const refs = (b.models && b.models.length) ? b.models : [b.model || ''];
+                    for (const m of refs) {
+                        const base = llmBaseOf(m);
+                        if (!base) continue;
+                        const variant = llmVariantOf(m);
+                        if (!bases.has(base)) bases.set(base, []);
+                        if (variant && !bases.get(base).includes(variant)) {
+                            bases.get(base).push(variant);
                         }
-                    } else {
-                        opts.push(`<option value="${escapeHtml(b.name)}::">${escapeHtml(b.name)} · ${escapeHtml(b.model || '(default)')}</option>`);
                     }
-                    const grp = `<optgroup label="${escapeHtml(b.name)}">${opts.join('')}</optgroup>`;
+                    return { name: b.name, bases };
+                });
+                sel.innerHTML = '';
+                for (const entry of llmCatalog) {
+                    const opts = [];
+                    for (const base of entry.bases.keys()) {
+                        opts.push(`<option value="${escapeHtml(entry.name)}::${escapeHtml(base)}">${escapeHtml(entry.name)} · ${escapeHtml(llmLabel(base))}</option>`);
+                    }
+                    if (!opts.length) {
+                        opts.push(`<option value="${escapeHtml(entry.name)}::">${escapeHtml(entry.name)}</option>`);
+                    }
+                    const grp = `<optgroup label="${escapeHtml(entry.name)}">${opts.join('')}</optgroup>`;
                     const frag = document.createElement('template');
                     frag.innerHTML = grp;
                     sel.appendChild(frag.content);
                 }
                 const active = st.active_backend;
-                const activeModel = st.active_model;
+                const activeModel = st.active_model || '';
+                const activeBase = llmBaseOf(activeModel);
                 let found = false;
                 for (const opt of sel.options) {
                     const [bName, bModel] = opt.value.split('::');
-                    if (bName === active) {
-                        if (bModel === activeModel) {
-                            opt.selected = true;
-                            found = true;
-                            break;
-                        }
+                    if (bName === active && bModel === activeBase) {
+                        opt.selected = true;
+                        found = true;
+                        break;
                     }
                 }
-                if (!found && llmBackends.length) {
-                    sel.selectedIndex = 0;
+                if (!found && llmCatalog.length && active && activeModel) {
+                    // An offline catalog must not visually replace a persisted choice.
+                    sel.add(new Option(active + ' · ' + llmLabel(activeBase || activeModel) + ' (configured)',
+                        active + '::' + activeBase, true, true));
                 }
-                if (!llmBackends.length) {
+                if (!llmCatalog.length) {
                     sel.innerHTML = '<option value="">no LLM backends</option>';
                 }
+                populateLLMEffort(activeBase ? llmVariantOf(activeModel) : '');
             } catch (e) {
                 sel.innerHTML = '<option value="">LLM: ' + escapeHtml(e.message) + '</option>';
+                eff.innerHTML = '<option value="">—</option>';
             }
         }
 
-        async function switchLLMModel() {
+        function populateLLMEffort(selectedVariant) {
+            const eff = document.getElementById('llm-effort');
             const sel = document.getElementById('llm-model');
-            const val = sel.value;
-            const sep = val.indexOf('::');
-            const backend = sep === -1 ? val : val.slice(0, sep);
-            const model = sep === -1 ? '' : val.slice(sep + 2);
+            const sep = sel.value.indexOf('::');
+            const backend = sep === -1 ? sel.value : sel.value.slice(0, sep);
+            const base = sep === -1 ? '' : sel.value.slice(sep + 2);
+            const entry = llmCatalog.find(e => e.name === backend);
+            const variants = (entry && entry.bases.get(base)) || [];
+            eff.innerHTML = '';
+            if (!variants.length) {
+                eff.add(new Option('default', ''));
+                return;
+            }
+            for (const v of variants) eff.add(new Option(v, v));
+            eff.value = variants.includes(selectedVariant) ? selectedVariant : variants[0];
+        }
+
+        function llmSelectedRef() {
+            const sel = document.getElementById('llm-model');
+            const eff = document.getElementById('llm-effort');
+            const sep = sel.value.indexOf('::');
+            const backend = sep === -1 ? sel.value : sel.value.slice(0, sep);
+            const base = sep === -1 ? '' : sel.value.slice(sep + 2);
+            const variant = (eff && eff.value) ? '#' + eff.value : '';
+            return { backend, model: base ? base + variant : '' };
+        }
+
+        async function switchLLMModel() {
+            // Keep the current effort when the new model offers it, else the
+            // first one; then post the combined ref.
+            const eff = document.getElementById('llm-effort');
+            const keep = eff && eff.value ? eff.value : '';
+            populateLLMEffort(keep);
+            const { backend, model } = llmSelectedRef();
+            await postLLMSelect(backend, model,
+                'LLM switched to ' + backend + (model ? ' · ' + model : ''));
+        }
+
+        async function switchLLMEffort() {
+            const { backend, model } = llmSelectedRef();
+            await postLLMSelect(backend, model, 'Thinking effort saved');
+        }
+
+        async function postLLMSelect(backend, model, okMessage) {
             if (!backend) return;
             try {
                 await api('llm/select', {
@@ -3138,7 +3296,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ backend, model }),
                 });
-                setStatus('LLM switched to ' + backend + (model ? ' · ' + model : ''), true);
+                setStatus(okMessage, true);
             } catch (e) {
                 setStatus('LLM switch failed: ' + e.message, false);
                 loadLLMModels();
@@ -5494,9 +5652,9 @@
         let savingsRange = '1Y';
         // Value scale: 'eur' (the tab's long-standing view — real money on one
         // shared axis) or 'pct' (equity / net contributed × 100, 100 =
-        // break-even). Default EUR: the % view is an addition, not a change of
-        // the tab's primary reading.
-        let savingsMode = 'eur';
+        // break-even). Default % (owner order 2026-12-09): the % view is the
+        // primary reading; EUR stays one toggle away.
+        let savingsMode = 'pct';
         // Last chart payloads, so a scale toggle is a pure redraw (no refetch).
         let savingsChartData = null;
         const SAVINGS_RANGE_LIMIT = { '6M': 190, '1Y': 380, 'MAX': 12000 };
@@ -5949,6 +6107,7 @@
             if (drawer) {
                 drawer.classList.add('open');
                 drawer.setAttribute('aria-hidden', 'false');
+                lockPageScroll();
             }
             if (backdrop) backdrop.hidden = false;
             renderSavingsTxnFields(ticker);
@@ -5970,6 +6129,7 @@
                 drawer.setAttribute('aria-hidden', 'true');
             }
             if (backdrop) backdrop.hidden = true;
+            unlockPageScroll();
         }
         document.getElementById('svtxn-backdrop').addEventListener('click', () => closeSavingsTxn());
 
@@ -6415,7 +6575,7 @@
                 return;
             }
             if (!confirm('Run ONE real material-news consult for ' + ticker + '?\n\n'
-                + 'This fires ONE real agent run — real LLM calls plus live searxng news search/read calls — '
+                + 'This fires ONE real agent run — real LLM calls plus live keyless web research via the OpenCode runtime — '
                 + 'and typically takes about a minute. With D execution enabled, an EXIT can sell the consulted '
                 + 'paper positions on a later nightly cycle. Savings is never affected.')) return;
             btn.disabled = true;
@@ -6509,8 +6669,8 @@
                 return;
             }
             if (!confirm('Run the material-news scan for ALL ' + n + ' name(s) across both paper books (monthly + daily-core)?\n\n'
-                + 'Each of the ' + n + ' names gets ONE real agent consult — real LLM calls plus live searxng '
-                + 'news search/read calls — about 1 minute per name, so expect roughly ' + n + ' minutes in total '
+                + 'Each of the ' + n + ' names gets ONE real agent consult — real LLM calls plus live keyless '
+                + 'web research via the OpenCode runtime — about 1 minute per name, so expect roughly ' + n + ' minutes in total '
                 + '(a 7-20 name book runs ~7-20 minutes). The scan runs in the BACKGROUND; this page polls its progress.\n\n'
                 + 'Enabled EXIT verdicts can sell paper positions on a later nightly cycle; Savings is never affected. '
                 + 'Every run consults again — '

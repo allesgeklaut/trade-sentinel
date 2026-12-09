@@ -14,7 +14,6 @@ from .market import refresh, refresh_many, refresh_yfinance, candles, search, in
 from .analysis import compute, persist, history, MIN_CANDLES
 from .screener import universe_names, run, results, refresh_incremental, load_deep_history, get_screener_progress, ScreenerBusy
 from . import sim
-from . import news as news_mod
 from . import llm as llm_mod
 from . import run_config
 from . import universe_sync
@@ -510,11 +509,6 @@ class ChatProposalRequest(BaseModel):
 async def _stock_context(ticker: str) -> str:
     """Build a system prompt with deterministic stock data so the LLM has facts to chat about."""
     rows = await candles(ticker)
-    headlines = await news_mod.search_ticker_news(ticker)
-    news_section = ""
-    if headlines:
-        news_lines = "\n".join(f"- {h['title']}" for h in headlines[:3])
-        news_section = f"\nRecent news (supplementary context):\n{news_lines}\n"
     try:
         r = compute(rows)
         return (
@@ -533,7 +527,6 @@ async def _stock_context(ticker: str) -> str:
             f"above SMA-200 AND the weekly trend is up (weekly close > weekly SMA-50). "
             f"SELL when net_score <= -40 AND close < SMA-50 < SMA-200 AND price is >2% "
             f"below SMA-200. Otherwise HOLD. Volume surge is a bonus, not a requirement."
-            f"{news_section}"
         )
     except ValueError:
         return (
@@ -542,7 +535,6 @@ async def _stock_context(ticker: str) -> str:
             f"({len(rows)} candles available, need {MIN_CANDLES}). "
             f"Be transparent about this limitation. You can discuss what you know, "
             f"but do not fabricate indicator values or signals."
-            f"{news_section}"
         )
 
 async def _sse_event(data: dict) -> str:
@@ -1000,8 +992,9 @@ async def news_consult(req: NewsConsultRequest):
     never deduped).
 
     LONG-RUNNING BY DESIGN: one real agent run — the model plans the
-    research, so this is real LLM wire + searxng-MCP search/read calls,
-    typically ~40-90s at the deployed low reasoning effort — and the
+    research, so this is real LLM wire + keyless websearch/webfetch via
+    the OpenCode runtime, typically ~40-90s at the deployed low reasoning
+    effort — and the
     request blocks until the verdict is recorded (no timeout changes; the
     UI's confirm() says so before firing).
 
@@ -1012,7 +1005,7 @@ async def news_consult(req: NewsConsultRequest):
     rationale, citations, turns, tool_calls, latency_ms, fail_safe,
     fail_reason, event_id, model, backend. A fail-safe record IS a valid
     response — this route NEVER 500s on an agent failure. Knob off
-    (SEARXNG_MCP_URL unset) or an unknown ticker answer honestly with
+    (backend research knob unset) or an unknown ticker answer honestly with
     ok:false + reason (HTTP 200, not an error status). A consult already in
     flight for the same ticker is refused the same way (200 ok:false) — the
     client-side disable-during-run is not enough against a second tab or a
@@ -1081,7 +1074,8 @@ async def news_scan():
     BACKGROUND asyncio task, and return immediately.
 
     LONG-RUNNING BY DESIGN, BACKGROUND: one real agent consult per name
-    (real LLM + searxng-MCP search/read calls, ~1 min per name) means a
+    (real LLM calls + keyless web research via the OpenCode runtime,
+    ~1 min per name) means a
     synchronous request over all names would run for many minutes and die
     at the proxy's ~100s cutoff — so this route only STARTS the scan
     (``fresh=True``: manual semantics — 4-part ``D:{ticker}:{as_of}:m``
@@ -1093,17 +1087,17 @@ async def news_scan():
     request.
 
     Honest refusals (200 ok:false, this route's convention — nothing is
-    started): knob off (SEARXNG_MCP_URL unset — the same disabled reason
+    started): backend research knob off (the same disabled reason
     the consult route uses), a full scan already running, any per-ticker
     consult in flight, or an empty union / no stored sessions. The scan
     NEVER 500s: a per-name failure lands in the status state's errors[].
     """
     global _NEWS_SCAN_TASK
     from . import newsagent
-    if not settings.searxng_mcp_url:
+    disabled = await newsagent.research_disabled_reason()
+    if disabled:
         # The knob-off convention, same reason string as the consult route.
-        return {"ok": False,
-                "reason": "the D step is disabled — SEARXNG_MCP_URL is not set"}
+        return {"ok": False, "reason": disabled}
     if _NEWS_SCAN_STATE["running"]:
         return {"ok": False, "reason": "a full scan is already running"}
     if _NEWS_CONSULT_IN_FLIGHT:

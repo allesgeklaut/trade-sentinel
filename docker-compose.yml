@@ -10,13 +10,14 @@ services:
       - .env
     volumes:
       - trade_sentinel_data:/data
-      # Single source of truth for the LiteLLM API key. Mounted read-only and
-      # read by the app via LITELLM_API_KEY_FILE (below) — the key is NOT
-      # copied into any env file.
-      - /opt/secrets/litellm.key:/run/secrets/litellm.key:ro
-      # Same pattern for the Twelve Data market-data key (optional; the app
-      # uses yfinance until this key is present).
+      # Twelve Data market-data key (optional; the app uses yfinance until
+      # this key is present). Mounted read-only and read via
+      # TWELVE_DATA_API_KEY_FILE (below) — the key is NOT copied into any
+      # env file.
       - /opt/secrets/twelvedata.key:/run/secrets/twelvedata.key:ro
+      # OpenCode runtime Basic-auth password (the app reads it via the
+      # LLM_BACKENDS api_key_file):
+      - /opt/secrets/trade-opencode-password:/run/secrets/trade-opencode-password:ro
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
@@ -29,16 +30,58 @@ services:
       start_period: 30s
     environment:
       - TZ=Europe/Vienna
-      - LITELLM_API_KEY_FILE=/run/secrets/litellm.key
       - TWELVE_DATA_API_KEY_FILE=/run/secrets/twelvedata.key
-    # stacks-shared: reaches the webui stack's SearXNG engine at
-    # http://searxng:8080 for news search (and, for a future research
-    # agent, the shared MCP tool server at http://searxng-mcp:8808/mcp).
+    # stacks-shared: reaches the OpenCode runtime container
+    # (http://trade-opencode:4096), the app's only LLM/research backend.
     networks:
       - default
       - stacks-shared
+  # --- OpenCode V2 inference runtime (the app's only LLM backend) ---------
+  # Active by default: the app is OpenCode-only and fails closed without it.
+  # Prerequisites on the deployment host:
+  # 1. Build the pinned image from the repo root:
+  #      docker build -f runtime/Dockerfile -t trade-opencode:2.4.2 .
+  # 2. Create the dedicated runtime password file (never reuse a developer
+  #    or gateway secret):
+  #      printf '%s\n' 'choose-a-dedicated-password' > /opt/secrets/trade-opencode-password \
+  #        && chmod 600 /opt/secrets/trade-opencode-password
+  # 3. Set SENTINEL_LLM_URL in .env (approved local inference gateway). The
+  #    gateway key is mounted read-only from /opt/secrets/litellm.key and read
+  #    via SENTINEL_LLM_API_KEY_FILE — no key value in .env (owner rule).
+  # Both mounted secret files are owned by the deploy user, not the runtime's
+  # uid 10001 — grant it read access once. The app container runs as uid 1000
+  # and also reads the password file: that works by default when the deploy
+  # user's uid is 1000, otherwise also grant u:1000:r on it.
+  #      setfacl -m u:10001:r /opt/secrets/litellm.key \
+  #        /opt/secrets/trade-opencode-password
+  trade-opencode:
+    image: trade-opencode:2.4.2
+    container_name: trade-opencode
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - SENTINEL_HOST=0.0.0.0
+      - SENTINEL_PORT=4096
+      - SENTINEL_LLM_URL=${SENTINEL_LLM_URL:?approved local gateway URL required}
+      - SENTINEL_MODEL_ID=deepseek-v4.1-flash
+      - SENTINEL_LLM_API_KEY_FILE=/run/secrets/litellm.key
+      - SENTINEL_PASSWORD_FILE=/run/secrets/trade-opencode-password
+    volumes:
+      - /opt/secrets/litellm.key:/run/secrets/litellm.key:ro
+      - /opt/secrets/trade-opencode-password:/run/secrets/trade-opencode-password:ro
+      - trade_opencode_state:/state
+    tmpfs: ["/workspace:uid=10001,gid=10001", "/tmp:uid=10001,gid=10001"]
+    healthcheck:
+      test: ["CMD", "python", "/runtime/healthcheck.py"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
 volumes:
   trade_sentinel_data:
+  trade_opencode_state: {}
 
 networks:
   stacks-shared:

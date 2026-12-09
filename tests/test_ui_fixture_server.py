@@ -1078,7 +1078,7 @@ def test_news_decisions_route_serves_one_synthetic_d_row():
     ctx = payload["context"]
     assert ctx["position"]["ticker"] == ticker
     assert isinstance(ctx["citations"], list) and ctx["trace"]
-    assert ctx["news_source"] == "searxng-mcp"
+    assert ctx["news_source"] == "opencode-keyless"
     # fail-closed: everything else 404s/501s like the live app
     for path in (
         f"/api/news/decisions/D:{ticker}:{as_of}",       # 3-part nightly id: not stored

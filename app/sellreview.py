@@ -7,9 +7,9 @@ NO LLM calls on history, ever — contexts are for prompt design and prospective
 evaluation windows only; the first and only origin of real LLM calls is the
 ``consult`` runner below, invoked PROSPECTIVELY on live/forward events; the
 authorized model is recorded as a constant. The wire is the app's ONE
-transport (``app.llm.chat`` — the multi-backend client; the endpoint and key
-come from ``LLM_BACKENDS`` / ``LITELLM_API_KEY_FILE``, the same contract as
-the live layer) — the key is NEVER stored, logged, or printed.
+transport (``app.llm.chat`` — the OpenCode-only client; the endpoint and
+password come from ``LLM_BACKENDS``, the same contract as the live layer) —
+the key is NEVER stored, logged, or printed.
 
 Purpose
 -------
@@ -129,7 +129,6 @@ import argparse
 import asyncio
 import json
 import math
-import os
 import re
 import sys
 import time
@@ -168,9 +167,9 @@ PROMPT_VERSION_B = "sellshadow-b/1"
 PROMPT_VERSION_C = "sellshadow-c/1"
 
 # The authorized model/temperature travel with every consult record (imported
-# from sellshadow). The proxy endpoint + key are configured on the app's one
-# transport (LLM_BACKENDS / LITELLM_API_KEY_FILE — see app/llm.py); the key is
-# read AT CALL TIME inside that wire and never stored/logged.
+# from sellshadow). The runtime endpoint + password are configured on the
+# app's one transport (LLM_BACKENDS — see app/llm.py); the key is read AT CALL
+# TIME inside that wire and never stored/logged.
 ERROR_TEXT_MAX = 200          # error text is truncated to this many chars
 DEFAULT_TIMEOUT_S = 30.0
 
@@ -244,16 +243,15 @@ def _fail_safe_c(why: str) -> dict:
 # ---------------------------------------------------------------------------
 
 async def _auth_present() -> bool:
-    """Auth presence for the unified wire, mirroring ``app.llm._auth_headers``:
-    the active backend's own ``api_key``, the key file, or the env — presence
-    ONLY, never the key itself."""
+    """Auth presence for the unified wire: the active backend's own
+    ``api_key`` (truthy) or its ``api_key_file`` (non-empty AND the path
+    exists) — presence ONLY, never read or logged."""
     from . import llm as llm_mod
     backend = await llm_mod.current_backend()
     if backend.get("api_key"):
         return True
-    if llm_mod._api_key_from_file():
-        return True
-    return bool(os.environ.get("LITELLM_API_KEY"))
+    path = str(backend.get("api_key_file") or "").strip()
+    return bool(path) and Path(path).exists()
 
 
 async def _default_transport(messages: list[dict], model_id: str, temperature: float,

@@ -1191,10 +1191,10 @@ async def _hybrid_replay(
     LLM judgment on selection). This mirrors the live sim's calendar-week
     anchoring exactly.
 
-    ``news`` is optional and currently unused (the live sim gathers news via
-    SearXNG; a historical replay has no dated news archive). When None the
-    news section is omitted from the context, same as a live cycle with
-    SEARXNG_URL unset.
+    ``news`` is optional and currently unused (chat/research context news
+    comes from the OpenCode runtime's built-in websearch; a historical
+    replay has no dated news archive). When None the news section is
+    omitted from the context.
 
     Session fill contract: the deterministic skeleton runs in CONTRACT mode
     when the series carry session bars (``_load_series`` does): signals come
@@ -1363,7 +1363,7 @@ async def _hybrid_replay(
                         last_review_week is None
                         or _week_diff(week, last_review_week) >= review_interval
                     )
-            if total_equity > 0 and (settings.llm_backends or settings.ollama_model) and is_review_day:
+            if total_equity > 0 and settings.llm_backends and is_review_day:
                 allowance_total = cumulative_invested
                 valuation = valuate_portfolio(_pf_to_positions(pf), pf.cash, prices, allowance_total)
                 signals = _signals_for_day(series, by_time, day, params, s_day=s_day)
@@ -2230,8 +2230,8 @@ async def _run_llm_benchmark(
         print("\n--skip-llm set; not calling the LLM. Re-run without it to probe.")
         return
 
-    if not (settings.llm_backends or settings.ollama_model):
-        print("\nNo LLM backend configured (set LLM_BACKENDS or OLLAMA_MODEL); cannot probe the LLM.")
+    if not settings.llm_backends:
+        print("\nNo LLM backend configured (set LLM_BACKENDS); cannot probe the LLM.")
         return
 
     active = await llm_mod.current_backend()
@@ -4456,8 +4456,8 @@ async def _main(args: argparse.Namespace) -> None:
         # the window, then run a pure-deterministic replay over the same
         # window for a side-by-side comparison. Both use _live_sim_params() so
         # the only difference is the LLM review phase.
-        if not (settings.llm_backends or settings.ollama_model):
-            print("No LLM backend configured (set LLM_BACKENDS or OLLAMA_MODEL); "
+        if not settings.llm_backends:
+            print("No LLM backend configured (set LLM_BACKENDS); "
                   "hybrid-replay needs the LLM. Aborting.")
             return
         params = _live_sim_params()
@@ -4542,8 +4542,8 @@ async def _main(args: argparse.Namespace) -> None:
         # then reports per-window + mean + worst-window delta. This is the
         # reliable scoreboard for evaluating pure-LLM / hybrid strategy
         # changes — a single window is noise.
-        if not (settings.llm_backends or settings.ollama_model):
-            print("No LLM backend configured (set LLM_BACKENDS or OLLAMA_MODEL); "
+        if not settings.llm_backends:
+            print("No LLM backend configured (set LLM_BACKENDS); "
                   "llm-walkforward needs the LLM. Aborting.")
             return
         params = _live_sim_params()

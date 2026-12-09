@@ -700,6 +700,42 @@ select {
     max-height: 34vh
 }
 
+@media (max-width: 900px) {
+    /* Mobile: the assistant drawer becomes a full-height chat. The thread
+       absorbs every remaining pixel and scrolls internally; the input form
+       rides the bottom. Scoped to #assistant-drawer — the record-transaction
+       drawer (#svtxn-drawer) must keep its normal scrolling form. */
+    #assistant-drawer {
+        display: flex;
+        flex-direction: column
+    }
+
+    #assistant-drawer .drawer-head {
+        flex: 0 0 auto
+    }
+
+    #assistant-drawer .drawer-mode:not([hidden]) {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0
+    }
+
+    #assistant-drawer .ai-header,
+    #assistant-drawer .drawer-help-details,
+    #assistant-drawer .ai-form,
+    #assistant-drawer #assistant-proposals {
+        flex: 0 0 auto
+    }
+
+    #assistant-drawer .ai-thread {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+        overflow-y: auto
+    }
+}
+
 /* Proposal cards (paper-proposals mode): preview + confirm/reject. */
 #assistant-proposals {
     margin-top: 8px

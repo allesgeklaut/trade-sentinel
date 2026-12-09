@@ -1,7 +1,7 @@
 """Offline tests for the Phase 3 chat proposal/confirm split (slice 3D) and
 the live run-config endpoint (slice 3F).
 
-The LLM is ALWAYS stubbed (fake ``httpx.AsyncClient`` / monkeypatched
+The LLM is ALWAYS stubbed (fake ``opencode_backend.chat`` / monkeypatched
 ``chat_stream`` — never a network call), the DB is in-memory SQLite, never
 the production DB.
 
@@ -63,6 +63,61 @@ _ACTION_BUY_500 = (
     '{"actions": [{"ticker": "AAPL", "action": "BUY", "amount": 500.0, '
     '"reason": "go"}]}\n[[/ACTION]]'
 )
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_opencode_portfolio_dispatch_preserves_propose_only(
+        streaming, mem_db, client, monkeypatch, tmp_path):
+    """Exercise both real portfolio HTTP routes through the backend selector."""
+    from app import opencode_backend
+
+    monkeypatch.setattr(sim.llm_mod.settings, "llm_backends", json.dumps([
+        {"name": "OpenCode", "type": "opencode", "url": "http://isolated:4096",
+         "model": "sentinel-local/test", "api_key": "not-a-provider-key"},
+    ]))
+    monkeypatch.setattr(sim.llm_mod, "_DEFAULT_STATE_FILE", tmp_path / "llm.json")
+    _mock_context(monkeypatch)
+    monkeypatch.setattr(sim, "_latest_close", _close({"AAPL": 100.0}))
+    received = []
+
+    async def reply(backend, messages, **kwargs):
+        assert backend["type"] == "opencode"
+        received.append(messages)
+        return {"text": _ACTION_BUY_500, "backend": "OpenCode",
+                "model": "sentinel-local/test", "reasoning": "", "tool_calls": []}
+
+    async def stream(backend, messages):
+        result = await reply(backend, messages)
+        yield {"type": "delta", "text": result["text"]}
+        yield {"type": "done", **result}
+
+    monkeypatch.setattr(opencode_backend, "chat", reply)
+    monkeypatch.setattr(opencode_backend, "chat_stream", stream)
+    before = await _counts(mem_db)
+    path = "/api/sim/chat/stream" if streaming else "/api/sim/chat"
+    response = await client.post(path, json={
+        "messages": [{"role": "user", "content": "buy AAPL"}]})
+    assert response.status_code == 200, response.text
+    if streaming:
+        events = [json.loads(line[6:]) for line in response.text.splitlines()
+                  if line.startswith("data: ")]
+        out = events[-1]
+        assert events[0]["type"] == "delta"
+        assert out["type"] == "done"
+    else:
+        out = response.json()
+    assert len(out["proposals"]) == 1
+    assert "[[ACTION]]" not in out["text"]
+    assert await _counts(mem_db) == {
+        **before, "chat_messages": before["chat_messages"] + 2}
+    assert received[0][0]["role"] == "system"
+    assert received[0][-1] == {"role": "user", "content": "buy AAPL"}
+    # A second turn receives the real stored history, not an OpenCode session's
+    # potentially stale or duplicated transcript.
+    await client.post(path, json={
+        "messages": [{"role": "user", "content": "explain"}]})
+    assert {"role": "assistant", "content": "Buying."} in received[-1]
+    assert received[-1][-1]["content"] == "explain"
 
 
 # ---------------------------------------------------------------------------
@@ -137,38 +192,30 @@ async def client(mem_db):
 
 @pytest.fixture
 def llm_backend(monkeypatch, tmp_path):
-    """Configure a fake backend so the LLM paths reach the stubbed HTTP client."""
+    """Configure a fake OpenCode backend so the LLM paths reach the stubbed
+    adapter."""
     monkeypatch.setattr(sim.llm_mod.settings, "llm_backends", json.dumps([
-        {"name": "test", "type": "ollama", "url": "http://test:11434", "model": "m1"},
+        {"name": "test", "type": "opencode", "url": "http://test:4096",
+         "model": "sentinel-local/fixture-model#low", "api_key": "test-password"},
     ]))
     monkeypatch.setattr(sim.llm_mod, "_DEFAULT_STATE_FILE", tmp_path / "llm_state.json")
 
 
 def _stub_llm(monkeypatch, *contents: str) -> None:
-    """Stub ``llm_mod.chat`` by faking ``httpx.AsyncClient`` (no network)."""
+    """Stub ``llm_mod.chat`` at the OpenCode adapter boundary (no network).
+
+    Responses are served in order; the last one repeats for any surplus call.
+    """
+    from app import opencode_backend
+
     queue = list(contents)
 
-    class FakeResponse:
-        status_code = 200
+    async def fake_chat(backend, messages, **kwargs):
+        text = queue[0] if len(queue) == 1 else queue.pop(0)
+        return {"text": text, "backend": backend["name"],
+                "model": backend["model"], "reasoning": "", "tool_calls": []}
 
-        def json(self):
-            text = queue[0] if len(queue) == 1 else queue.pop(0)
-            return {"message": {"content": text}}
-
-    class FakeClient:
-        def __init__(self, *a, **k):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def post(self, *a, **k):
-            return FakeResponse()
-
-    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(opencode_backend, "chat", fake_chat)
 
 
 def _mock_context(monkeypatch) -> None:

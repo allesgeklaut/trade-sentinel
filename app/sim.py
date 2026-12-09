@@ -1577,8 +1577,9 @@ def _build_llm_context(
 ) -> str:
     """Build the compact context string sent to the LLM.
 
-    ``news`` is an optional dict of ``{"market": [...], "TICKER": [...]}``
-    headline lists. If empty or None, the news section is omitted.
+    ``news`` is accepted for signature compatibility with the replay
+    callers and ignored — chat/research context news comes from the
+    OpenCode runtime's built-in websearch, not from a pre-fetched block.
 
     ``trade_history`` is an optional list of recent trade dicts
     (``{"date", "side", "ticker", "shares", "price", "reason"}``), newest
@@ -1603,8 +1604,6 @@ def _build_llm_context(
     render as ``-`` (neutral: ETFs, thin coverage). When None the table is
     unchanged (zero prompt delta when the feature is off).
     """
-    from .news import format_news_for_context, format_market_news_for_context
-
     lines: list[str] = []
 
     # --- Portfolio state ---
@@ -1769,20 +1768,6 @@ def _build_llm_context(
     else:
         lines.append("(no signals available)")
     lines.append("")
-
-    # --- Recent news (optional, supplementary) ---
-    if news and not minimal:
-        lines.append("## Recent News (supplementary context — do not trade on news alone)")
-        market_hl = news.get("market", [])
-        if market_hl:
-            lines.append(format_market_news_for_context(market_hl))
-        for ticker in sorted(news.keys()):
-            if ticker == "market":
-                continue
-            hl = news.get(ticker, [])
-            if hl:
-                lines.append(format_news_for_context(ticker, hl))
-        lines.append("")
 
     # --- Recent Trades (your own recent activity, for continuity) ---
     if trade_history and not minimal:
@@ -3856,24 +3841,9 @@ def _parse_action_block(text: str) -> list[dict] | None:
     return valid if valid else None
 
 
-async def _gather_sim_chat_news(limit: int = 6) -> dict[str, list[dict]]:
-    """Fetch recent SearXNG news for the held tickers + market for the sim chat.
-
-    Returns ``{}`` if SearXNG is disabled or nothing is found. Limited to the
-    first ``limit`` held tickers so repeated chat turns stay cheap (results are
-    cached in news.py for 4h anyway).
-    """
-    from .news import gather_news_for_candidates
-
-    valuation = await valuate()
-    portfolio_tickers = [p["ticker"] for p in valuation["positions"]][:limit]
-    if not portfolio_tickers:
-        return {}
-    return await gather_news_for_candidates(portfolio_tickers, include_market=True)
-
-
 async def _build_sim_chat_context() -> str:
-    """Build context for the sim chat: portfolio + signals + recent news."""
+    """Build context for the sim chat: portfolio + signals (news context, if
+    any, comes from the OpenCode runtime's built-in websearch)."""
     valuation = await valuate()
     tickers = await _candidate_tickers()
     signals = await _gather_signals(tickers)
@@ -3935,27 +3905,6 @@ async def _build_sim_chat_context() -> str:
                 f"| close {snap.get('close', 0):.2f}"
             )
     lines.append("")
-
-    # Recent news (supplementary, via SearXNG). The system prompt promises the
-    # LLM access to recent news — actually deliver it here so it can answer
-    # "what's the latest on X" questions from real headlines.
-    try:
-        news = await _gather_sim_chat_news()
-        if news:
-            from .news import format_news_for_context, format_market_news_for_context
-            lines.append("## Recent News (supplementary context — do not trade on news alone)")
-            market_hl = news.get("market", [])
-            if market_hl:
-                lines.append(format_market_news_for_context(market_hl))
-            for ticker in sorted(news.keys()):
-                if ticker == "market":
-                    continue
-                hl = news.get(ticker, [])
-                if hl:
-                    lines.append(format_news_for_context(ticker, hl))
-            lines.append("")
-    except Exception as e:
-        logger.warning("sim chat news gather failed: %s", e)
 
     # Last sim cycle decision (the most recent cycle's executed trades).
     # Included so the chat can answer questions about why the bot traded.

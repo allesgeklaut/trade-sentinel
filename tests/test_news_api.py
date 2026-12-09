@@ -2,12 +2,12 @@
 ``POST /api/news/consult``, ``GET /api/news/decisions/{event_id}``, and the
 background full scan ``POST /api/news/scan`` + ``GET /api/news/scan/status``.
 
-Zero network: the agent's MCP client and LLM turn are the fakes from
-tests/test_newsagent.py, injected through the same seam the CLI tests use
-(``newsagent.McpClient`` / ``newsagent._default_transport``); the DB is
-in-memory SQLite (the temp-DB pattern from test_newsagent_nightly.py) —
-main.py and newsagent.py bind ``Session`` at import time, so both are
-patched, plus ``app.db`` for selllayer's append-only recorder.
+Zero network: the OpenCode research adapter is mocked
+(``newsagent._run_native_research``) and the active backend is pinned to an
+opencode-type one; the DB is in-memory SQLite (the temp-DB pattern from
+test_newsagent_nightly.py) — main.py and newsagent.py bind ``Session`` at
+import time, so both are patched, plus ``app.db`` for selllayer's
+append-only recorder.
 
 Covered:
   (a) POST /api/news/consult happy path: 200, the full response shape, the
@@ -62,9 +62,63 @@ from app.db import (
     MonthlyPosition,
     SimAccount,
 )
-from tests.test_newsagent import _HOLD, FakeMcp, _tool_call, _turn
 
 AS_OF = "2026-03-06"
+
+_HOLD = '{"decision": "HOLD", "citations": [], "rationale": "nothing material"}'
+
+
+def _opencode_backend_dict():
+    return {"name": "oc", "type": "opencode", "url": "http://oc:4096",
+            "model": "provider/model"}
+
+
+def _tool_event(**over):
+    entry = {"type": "session.tool.success", "created": 1,
+             "data": {"id": "call_1", "name": "websearch", "executed": True}}
+    entry.update(over)
+    return entry
+
+
+def _native_call(**over):
+    entry = {"id": "call_1", "name": "websearch", "status": "completed",
+             "input": {"query": "AAA news"}, "output": "search result text",
+             "error": None, "executed": True}
+    entry.update(over)
+    return entry
+
+
+def _envelope(text=_HOLD, **over):
+    base = {
+        "text": text,
+        "reasoning": "",
+        "backend": "oc",
+        "model": "provider/model",
+        "trace": [_tool_event()],
+        "turns": 2,
+        "tool_calls": [_native_call()],
+        "usage": {"input_tokens": 10.0, "output_tokens": 5.0},
+        "session_id": "ses_test",
+    }
+    base.update(over)
+    return base
+
+
+async def _research_ok(backend, messages):
+    return _envelope()
+
+
+def _blocking_research(release: asyncio.Event):
+    """A mocked adapter whose FIRST call blocks until ``release`` is set —
+    holds the background scan mid-run."""
+    state = {"n": 0}
+
+    async def fake(backend, messages):
+        state["n"] += 1
+        if state["n"] == 1:
+            await release.wait()
+        return _envelope()
+    return fake
 
 
 # ---------------------------------------------------------------------------
@@ -100,24 +154,22 @@ async def mem_db(monkeypatch):
 
 @pytest.fixture
 def armed(monkeypatch):
-    """The D knob ON (an MCP URL is configured)."""
-    monkeypatch.setattr(settings, "searxng_mcp_url", "http://searxng-mcp:8808/mcp")
+    """The D knob ON: OPENCODE_RESEARCH_ENABLED set plus an active
+    opencode-type backend."""
+    monkeypatch.setattr(settings, "opencode_research_enabled", True)
+
+    async def fake_current_backend():
+        return _opencode_backend_dict()
+
+    monkeypatch.setattr(newsagent.llm_mod, "current_backend",
+                        fake_current_backend)
 
 
 @pytest.fixture
 def fake_agent(monkeypatch):
-    """The offline agent seam: a FakeMcp plus a scripted LLM transport that
-    cycles search -> HOLD, so every consult gets its own two turns."""
-    monkeypatch.setattr(newsagent, "McpClient", lambda url: FakeMcp())
-    state = {"n": 0}
-
-    async def _t(messages, tools):
-        state["n"] += 1
-        if state["n"] % 2 == 1:
-            return _turn(calls=[_tool_call()])
-        return _turn(text=_HOLD)
-    monkeypatch.setattr(newsagent, "_default_transport", _t)
-    return state
+    """The offline agent seam: the native research adapter mocked to a
+    canned HOLD run, so every consult succeeds without a live provider."""
+    monkeypatch.setattr(newsagent, "_run_native_research", _research_ok)
 
 
 @pytest.fixture
@@ -138,6 +190,38 @@ async def _seed_book(mem_db, tickers=("AAA",)):
             s.add(Candle(ticker=t, timestamp=datetime(2026, 3, 6), open=100.0,
                          high=101.0, low=99.0, close=100.5, volume=1e6))
         await s.commit()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_opencode_http_scan_and_manual_native_mode(
+        client, mem_db, scan_env, monkeypatch, enabled):
+    from tests.test_newsagent_opencode import _envelope, _opencode_backend
+
+    await _seed_book(mem_db)
+    monkeypatch.setattr(settings, "opencode_research_enabled", enabled)
+
+    async def backend():
+        return _opencode_backend()
+
+    async def research(*args):
+        return _envelope()
+
+    monkeypatch.setattr(newsagent.llm_mod, "current_backend", backend)
+    monkeypatch.setattr(newsagent, "_run_native_research", research)
+    manual = (await client.post("/api/news/consult", json={"ticker": "AAA"})).json()
+    scan = (await client.post("/api/news/scan")).json()
+    if enabled:
+        assert manual["ok"], manual
+        assert scan["ok"] and scan["started"], scan
+        finished = await _wait_scan(client)
+        assert not finished["errors"], finished
+        async with mem_db() as session:
+            rows = (await session.scalars(select(LlmSellDecision))).all()
+        assert len(rows) == 2
+        assert all(json.loads(row.context)["news_source"] == "opencode-keyless" for row in rows)
+    else:
+        assert not manual["ok"] and "OPENCODE_RESEARCH_ENABLED" in manual["reason"]
+        assert not scan["ok"] and "OPENCODE_RESEARCH_ENABLED" in scan["reason"]
 
 
 async def _seed_books(mem_db, monthly=("AAA",), daily=("AAA", "BBB")):
@@ -188,21 +272,6 @@ async def _wait_scan(client, timeout=30) -> dict:
             return st
         await asyncio.sleep(0.05)
     raise AssertionError("the background scan did not finish in time")
-
-
-def _blocking_transport(release: asyncio.Event):
-    """A cyclic search->HOLD transport whose FIRST turn blocks until
-    ``release`` is set — holds the background scan mid-run."""
-    state = {"n": 0}
-
-    async def _t(messages, tools):
-        state["n"] += 1
-        if state["n"] == 1:
-            await release.wait()
-        if state["n"] % 2 == 1:
-            return _turn(calls=[_tool_call()])
-        return _turn(text=_HOLD)
-    return _t
 
 
 async def _ledger_rows(mem_db) -> list:
@@ -261,14 +330,14 @@ class TestNewsConsultRoute:
 
     async def test_knob_off_disabled_response(self, mem_db, monkeypatch,
                                                client):
-        monkeypatch.setattr(settings, "searxng_mcp_url", "")
+        monkeypatch.setattr(settings, "opencode_research_enabled", False)
         await _seed_book(mem_db)
         r = await client.post("/api/news/consult",
                               json={"ticker": "AAA", "as_of": AS_OF})
         assert r.status_code == 200                     # honest, not an error
         assert r.json() == {
             "ok": False,
-            "reason": "the D step is disabled — SEARXNG_MCP_URL is not set",
+            "reason": "the D step is disabled — OPENCODE_RESEARCH_ENABLED is not set",
         }
         assert await _ledger_rows(mem_db) == []         # zero DB writes
 
@@ -288,12 +357,11 @@ class TestNewsConsultRoute:
         """The route NEVER 500s on an agent failure — a fail-safe record is
         a valid 200 response (and lands in the ledger as fail-safe)."""
         await _seed_book(mem_db)
-        monkeypatch.setattr(newsagent, "McpClient", lambda url: FakeMcp())
 
-        async def boom(messages, tools):
+        async def boom(backend, messages):
             raise RuntimeError("proxy down")
 
-        monkeypatch.setattr(newsagent, "_default_transport", boom)
+        monkeypatch.setattr(newsagent, "_run_native_research", boom)
         r = await client.post("/api/news/consult",
                               json={"ticker": "AAA", "as_of": AS_OF})
         assert r.status_code == 200
@@ -430,7 +498,7 @@ class TestNewsDecisionRoute:
         assert ctx["position"]["ticker"] == "AAA"
         assert isinstance(ctx["citations"], list)
         assert len(ctx["trace"]) == 1
-        assert ctx["news_source"] == "searxng-mcp"
+        assert ctx["news_source"] == "opencode-keyless"
         assert ctx["position"]["entry"]["price"] == 100.0
 
     async def test_honest_404_for_unknown_id(self, mem_db, client):
@@ -514,12 +582,11 @@ class TestNewsScanRoute:
         assert aaa[0].price is None and aaa[0].cash_after is None
 
     async def test_status_running_with_progress_then_refuses_second_start(
-            self, mem_db, armed, client, scan_env, monkeypatch):
+            self, mem_db, armed, fake_agent, client, scan_env, monkeypatch):
         await _seed_books(mem_db, monthly=("AAA",), daily=("BBB",))
         release = asyncio.Event()
-        monkeypatch.setattr(newsagent, "McpClient", lambda url: FakeMcp())
-        monkeypatch.setattr(newsagent, "_default_transport",
-                            _blocking_transport(release))
+        monkeypatch.setattr(newsagent, "_run_native_research",
+                            _blocking_research(release))
         r1 = await client.post("/api/news/scan")
         assert r1.status_code == 200
         assert r1.json() == {"ok": True, "started": True, "total": 2}
@@ -571,9 +638,8 @@ class TestNewsScanRoute:
             self, mem_db, armed, client, scan_env, monkeypatch):
         await _seed_books(mem_db, monthly=("AAA",), daily=("BBB",))
         release = asyncio.Event()
-        monkeypatch.setattr(newsagent, "McpClient", lambda url: FakeMcp())
-        monkeypatch.setattr(newsagent, "_default_transport",
-                            _blocking_transport(release))
+        monkeypatch.setattr(newsagent, "_run_native_research",
+                            _blocking_research(release))
         r = await client.post("/api/news/scan")
         assert r.json()["started"] is True
         c = await client.post("/api/news/consult",
@@ -588,15 +654,7 @@ class TestNewsScanRoute:
         st = await _wait_scan(client)
         assert st["running"] is False and st["done"] == 2
         # mutual exclusion released: the consult works again after the scan
-        state = {"n": 100}
-
-        async def cyclic(messages, tools):
-            state["n"] += 1
-            if state["n"] % 2 == 1:
-                return _turn(calls=[_tool_call()])
-            return _turn(text=_HOLD)
-
-        monkeypatch.setattr(newsagent, "_default_transport", cyclic)
+        monkeypatch.setattr(newsagent, "_run_native_research", _research_ok)
         c2 = await client.post("/api/news/consult",
                                json={"ticker": "AAA", "as_of": AS_OF})
         assert c2.status_code == 200 and c2.json()["ok"] is True
@@ -604,13 +662,13 @@ class TestNewsScanRoute:
 
     async def test_knob_off_honest_refusal_starts_nothing(
             self, mem_db, monkeypatch, client, scan_env):
-        monkeypatch.setattr(settings, "searxng_mcp_url", "")
+        monkeypatch.setattr(settings, "opencode_research_enabled", False)
         await _seed_books(mem_db)
         r = await client.post("/api/news/scan")
         assert r.status_code == 200
         assert r.json() == {
             "ok": False,
-            "reason": "the D step is disabled — SEARXNG_MCP_URL is not set",
+            "reason": "the D step is disabled — OPENCODE_RESEARCH_ENABLED is not set",
         }
         st = (await client.get("/api/news/scan/status")).json()
         assert st["running"] is False and st["total"] == 0

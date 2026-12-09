@@ -77,15 +77,16 @@ async def with_cash(mem_db):
 
 @pytest.fixture
 def llm_backend(monkeypatch):
-    """Configure a fake LLM backend so sim.chat/sim_chat reach the mocked
-    HTTP client instead of short-circuiting on "No LLM backend configured".
+    """Configure a fake OpenCode backend so sim.chat/sim_chat reach the stubbed
+    adapter instead of short-circuiting on "No LLM backend configured".
 
     Without this, the sim-chat and LLM-decide tests only pass when a real
     backend exists in the operator's .env, and several of them "pass" by
     silently hitting the no-backend fallback instead of exercising the mock.
     """
     monkeypatch.setattr(sim.llm_mod.settings, "llm_backends", json.dumps([
-        {"name": "test", "type": "ollama", "url": "http://test:11434", "model": "m1"},
+        {"name": "test", "type": "opencode", "url": "http://test:4096",
+         "model": "sentinel-local/fixture-model#low", "api_key": "test-password"},
     ]))
     monkeypatch.setattr(sim.llm_mod.settings, "llm_state_file",
                         "/tmp/test-llm-state-none.json")
@@ -1649,28 +1650,14 @@ class TestParseActionBlock:
 # ---------------------------------------------------------------------------
 
 def _stub_chat_reply(monkeypatch, text: str) -> None:
-    """Fake the LLM HTTP reply for a sim chat turn (no network)."""
+    """Fake the OpenCode adapter's chat turn for a sim chat (no network)."""
+    from app import opencode_backend
 
-    class MockResponse:
-        status_code = 200
+    async def fake_chat(backend, messages, *, temperature=None, timeout_s=None):
+        return {"text": text, "backend": backend["name"],
+                "model": backend["model"], "reasoning": "", "tool_calls": []}
 
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {"message": {"content": text}}
-
-    class MockClient:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def post(self, url, json=None):
-            return MockResponse()
-
-    monkeypatch.setattr("app.llm.httpx.AsyncClient", lambda **kw: MockClient())
+    monkeypatch.setattr(opencode_backend, "chat", fake_chat)
 
 
 def _mock_chat_context(monkeypatch) -> None:

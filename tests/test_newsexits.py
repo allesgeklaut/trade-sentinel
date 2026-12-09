@@ -179,7 +179,7 @@ async def test_real_news_writers_freeze_scope_before_agent_call(
     snapshot capture and BEFORE the verdict's frozen timestamp.
     """
     monkeypatch.setattr(newsagent, "Session", mem_db)
-    monkeypatch.setattr(settings, "searxng_mcp_url", "http://synthetic.invalid/mcp")
+    monkeypatch.setattr(settings, "opencode_research_enabled", True)
     opened = datetime(2026, 2, 2, 17, 58, tzinfo=UTC)
     replaced = datetime(2026, 2, 2, 17, 59, tzinfo=UTC)
     decided = datetime(2026, 2, 2, 18, tzinfo=UTC)

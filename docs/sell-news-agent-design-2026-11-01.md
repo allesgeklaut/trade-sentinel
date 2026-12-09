@@ -1,5 +1,7 @@
 # Type-D: the material-news agent — design note v2 (2026-11-01)
 
+> **Note 2026-11-16:** The SearXNG MCP research path and the non-OpenCode LLM backends described here were removed; the app is OpenCode-only. This document is kept as a historical design record.
+
 Status: WIRED 2026-11-01 (owner approval). Shadow-first: D accumulates as
 its own track beside A/B/C; fill columns NULL; the predeclared promotion
 rule unchanged. First-night acceptance checklist: tools/list re-pin (done

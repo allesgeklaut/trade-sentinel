@@ -2096,9 +2096,9 @@ async def run_monthly_cycle(now: datetime | None = None) -> dict[str, Any]:
     # run per monthly-book name; the ledger rows (event_type "D", engine
     # "monthly") carry the verdicts. NOT gated on
     # sim_monthly_llm_sells (that knob owns A/B/C only): D's own knob is
-    # SEARXNG_MCP_URL via the knob-off convention inside run_news_scan
-    # (status "disabled" — zero rows, no error). Fail-safe: any failure is
-    # logged and never breaks the rebuild below.
+    # OPENCODE_RESEARCH_ENABLED via the knob-off convention inside
+    # run_news_scan (status "disabled" — zero rows, no error). Fail-safe:
+    # any failure is logged and never breaks the rebuild below.
     #
     # Cadence gate (2026-11-03, the owner's Exa-spend decision — the design
     # note's division of labor: the harness owns the WHEN, the model owns the
