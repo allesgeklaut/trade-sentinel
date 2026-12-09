@@ -19,7 +19,7 @@ def test_only_explicit_local_model_and_keyless_random_search():
     models = config["providers"]["sentinel-local"]["models"]
     assert set(models) == {"deepseek-v4.1-flash", "qwen3.8-27b",
                            "qwen3.8-27b-abliterated", "qwen3.8-flash-next",
-                           "bolt"}
+                           "qwen4-35b", "bolt"}
     assert config["model"] == "sentinel-local/deepseek-v4.1-flash"
     # Thinking effort is the variant; each route's real server vocabulary is
     # pinned (the OpenCode Go route vocabulary — probe-verified 2026-11-28;
@@ -30,6 +30,12 @@ def test_only_explicit_local_model_and_keyless_random_search():
         "low", "medium", "high", "xhigh"]
     assert [v["id"] for v in models["qwen3.8-flash-next"]["variants"]] == [
         "low", "medium", "high", "xhigh"]
+    # The Strata qwen4 route has no #medium and #none turns reasoning off
+    # (mirrors the authoritative top-level opencode.json).
+    assert [v["id"] for v in models["qwen4-35b"]["variants"]] == [
+        "none", "low", "high", "xhigh"]
+    assert models["qwen4-35b"]["variants"][0]["settings"] == {
+        "reasoningEffort": "off"}
     assert [v["id"] for v in models["bolt"]["variants"]] == ["think", "none"]
     assert models["bolt"]["variants"][1]["body"] == {
         "chat_template_kwargs": {"enable_thinking": False}}
@@ -58,7 +64,7 @@ def test_explicit_unapproved_alias_is_registered_alongside_the_approved_set(monk
     models = config["providers"]["sentinel-local"]["models"]
     assert set(models) == {"deepseek-v4.1-flash", "qwen3.8-27b",
                            "qwen3.8-27b-abliterated", "qwen3.8-flash-next",
-                           "bolt", "glm-5.3-flash"}
+                           "qwen4-35b", "bolt", "glm-5.3-flash"}
     assert config["model"] == "sentinel-local/glm-5.3-flash"
 
 

@@ -20,7 +20,8 @@ def configuration():
     # server-side model restriction; an explicit unapproved alias (isolated
     # fixtures / operator override) is registered alongside the approved set.
     approved = {"deepseek-v4.1-flash", "qwen3.8-27b",
-                "qwen3.8-27b-abliterated", "qwen3.8-flash-next", "bolt"}
+                "qwen3.8-27b-abliterated", "qwen3.8-flash-next", "qwen4-35b",
+                "bolt"}
     if model not in approved:
         # An explicit custom alias (isolated fixtures / operator override) is
         # registered alongside the approved set.
@@ -34,7 +35,8 @@ def configuration():
     # route's real server vocabulary: the DeepSeek Flash OpenCode Go route takes
     # none | low | medium | high | xhigh | max (probe-verified 2026-11-28;
     # re-verify with a 1-token probe after any gateway change); the
-    # llama-server-family local routes take low | medium | high | xhigh. Bolt
+    # llama-server Qwen3.8 routes take low | medium | high | xhigh; the Strata
+    # qwen4 route deviates (no #medium, #none turns reasoning off). Bolt
     # disables thinking via its chat template instead.
     def _effort_variants(values):
         return [{"id": value, "settings": {"reasoningEffort": value}}
@@ -47,6 +49,16 @@ def configuration():
         "qwen3.8-27b-abliterated": _effort_variants(
             ["low", "medium", "high", "xhigh"]),
         "qwen3.8-flash-next": _effort_variants(["low", "medium", "high", "xhigh"]),
+        # Qwen4-35B-A3B on the Strata qwen4 tenant (gateway alias qwen4-35b):
+        # no #medium on this route, and #none turns reasoning off. Mirrors
+        # the authoritative top-level opencode.json variants; re-verify with
+        # a 1-token probe after any gateway change like every other route.
+        "qwen4-35b": [
+            {"id": "none", "settings": {"reasoningEffort": "off"}},
+            {"id": "low", "settings": {"reasoningEffort": "low"}},
+            {"id": "high", "settings": {"reasoningEffort": "high"}},
+            {"id": "xhigh", "settings": {"reasoningEffort": "xhigh"}},
+        ],
         # A thinking model: explicit on/off variants — #think keeps its native
         # reasoning (the server default), #none disables it via the chat
         # template for fast tool-heavy chat turns.

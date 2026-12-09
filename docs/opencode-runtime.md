@@ -60,7 +60,7 @@ Provide only:
 | Variable | Purpose |
 | --- | --- |
 | `SENTINEL_LLM_URL` | Approved **local inference gateway** base URL ending `/v1`, not a direct on-demand llama-server port. On this stack: the LAN LiteLLM proxy, `http://192.168.0.46:4000/v1` — the litellm service is not on the stacks-shared network, so containers use the host LAN IP endpoint. Local GPU routes are cold-started on demand by the idle manager (one tenant at a time); chat/research timeouts already tolerate the boot delay. |
-| `SENTINEL_MODEL_ID` | Approved gateway alias selecting the runtime default: `deepseek-v4.1-flash` (the shipped default, served via the remote OpenCode Go route through LiteLLM), `qwen3.8-27b`, `qwen3.8-27b-abliterated`, `qwen3.8-flash-next`, `bolt`. All five are registered for dashboard selection; a custom explicit alias (isolated fixtures) is registered alongside them. Spend control is the gateway key's server-side model restriction — prefer a LiteLLM virtual key limited to these aliases. |
+| `SENTINEL_MODEL_ID` | Approved gateway alias selecting the runtime default: `deepseek-v4.1-flash` (the shipped default, served via the remote OpenCode Go route through LiteLLM), `qwen3.8-27b`, `qwen3.8-27b-abliterated`, `qwen3.8-flash-next`, `qwen4-35b` (Strata qwen4 tenant), `bolt`. All six are registered for dashboard selection; a custom explicit alias (isolated fixtures) is registered alongside them. Spend control is the gateway key's server-side model restriction — prefer a LiteLLM virtual key limited to these aliases. |
 | `SENTINEL_LLM_API_KEY` | Dedicated gateway key restricted server-side to that alias. Never mount developer credentials. |
 | `SENTINEL_PASSWORD_FILE` | Dedicated runtime HTTP Basic password file; also mount it read-only in FastAPI. |
 
@@ -82,8 +82,10 @@ is persisted per backend, and applied natively by the runtime's variant
 settings:
 `#none/#low/#medium/#high/#xhigh/#max` for DeepSeek Flash (probe-verified on
 the OpenCode Go route 2026-11-28; re-verify after any gateway change),
-`#low/#medium/#high/#xhigh` for local Qwen (qwen3.8-flash-next shares this
-vocabulary), `#think` (native reasoning on) / `#none` (off) for bolt.
+`#low/#medium/#high/#xhigh` for the local Qwen3.8 routes,
+`#none/#low/#high/#xhigh` for the Strata qwen4 route `qwen4-35b` (no
+`#medium`; `#none` turns reasoning off — mirrors the authoritative top-level
+opencode.json), `#think` (native reasoning on) / `#none` (off) for bolt.
 The adapter requires an explicit variant; no separate effort override rides
 the wire when a variant is selected (the global `LLM_REASONING_EFFORT`
 applies only to variant-less models). The shipped new-setup default is
