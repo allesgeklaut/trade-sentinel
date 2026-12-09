@@ -81,6 +81,13 @@ def test_launcher_does_not_forward_search_keys_or_developer_home(monkeypatch, tm
     monkeypatch.setenv("SENTINEL_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("SENTINEL_WORKSPACE", str(tmp_path / "workspace"))
     monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "fixture-password")
+    # The production key path: the gateway key is read from a dedicated
+    # file (a read-only mount), never a value in env files — and the file
+    # wins over any ambient SENTINEL_LLM_API_KEY.
+    key_file = tmp_path / "gateway-key"
+    key_file.write_text("fixture-key-not-paid\n")
+    monkeypatch.setenv("SENTINEL_LLM_API_KEY_FILE", str(key_file))
+    monkeypatch.setenv("SENTINEL_LLM_API_KEY", "env-loses-to-file")
     for name in ("EXA_API_KEY", "TAVILY_API_KEY", "TINYFISH_API_KEY",
                  "FIRECRAWL_API_KEY", "PARALLEL_API_KEY"):
         monkeypatch.setenv(name, "must-not-forward")
@@ -92,5 +99,19 @@ def test_launcher_does_not_forward_search_keys_or_developer_home(monkeypatch, tm
     launch.main()
     assert all(not name.endswith("_API_KEY") or name == "SENTINEL_LLM_API_KEY"
                for name in captured["env"])
+    assert captured["env"]["SENTINEL_LLM_API_KEY"] == "fixture-key-not-paid"
+    assert "SENTINEL_LLM_API_KEY_FILE" not in captured["env"]
     assert captured["env"]["HOME"] == str(tmp_path / "state" / "home")
     assert captured["args"][-1] == "4097"
+
+
+def test_launcher_fails_closed_without_gateway_key(monkeypatch, tmp_path):
+    from runtime import launch
+
+    monkeypatch.setenv("SENTINEL_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("SENTINEL_WORKSPACE", str(tmp_path / "workspace"))
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "fixture-password")
+    monkeypatch.delenv("SENTINEL_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("SENTINEL_LLM_API_KEY_FILE", raising=False)
+    with pytest.raises(ValueError, match="Gateway API key is required"):
+        launch.main()

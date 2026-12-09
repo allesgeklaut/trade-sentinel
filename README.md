@@ -194,14 +194,14 @@ docker compose exec trade-sentinel /app/.venv/bin/python -m app.optimize llm-ben
 **OpenCode V2 is the only backend kind.** Use `type: "opencode"` with the
 dedicated, restricted runtime described in
 [the migration guide](docs/opencode-v2-migration.md). It is the shipped default
-for new setups (`sentinel-local/deepseek-v4.1-flash-mistral#low`; the `#variant`
+for new setups (`sentinel-local/deepseek-v4.1-flash#low`; the `#variant`
 is the thinking effort, switchable in the dashboard). It serves streaming chats
 and native news research. Never use the developer OpenCode service.
 Chat and research both offer the runtime's built-in keyless websearch
 (random Exa/Tavily/TinyFish) and webfetch on every turn — read-only, the model
 decides when to search. Scheduled native research additionally needs
-`OPENCODE_RESEARCH_ENABLED=true`. Activation is opt-in; this branch does not
-change a running deployment.
+`OPENCODE_RESEARCH_ENABLED=true`. The runtime stanza in docker-compose.yml
+ships active — the app is OpenCode-only and fails closed without it.
 
 The dashboard's AI chat, the sim bot's LLM reasoning, and the LLM benchmark all
 talk to whichever backend is active. You can switch models at runtime from the
@@ -210,7 +210,7 @@ choice persists in the `/data` volume.
 
 ```dotenv
 # JSON list of backends (single line — dotenv can't parse multi-line values):
-LLM_BACKENDS=[{"name":"OpenCode V2","type":"opencode","url":"http://trade-opencode:4096","model":"sentinel-local/deepseek-v4.1-flash-mistral#low","api_key_file":"/run/secrets/trade-opencode-password"}]
+LLM_BACKENDS=[{"name":"OpenCode V2","type":"opencode","url":"http://trade-opencode:4096","model":"sentinel-local/deepseek-v4.1-flash#low","api_key_file":"/run/secrets/trade-opencode-password"}]
 ```
 
 - `type: "opencode"` — restricted V2 session/events API; model IDs are

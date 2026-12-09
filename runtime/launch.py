@@ -129,10 +129,25 @@ def main():
     workspace = Path(os.environ.get("SENTINEL_WORKSPACE", "/workspace")).resolve()
     binary = os.environ.get("SENTINEL_OPENCODE_BIN", "/usr/local/bin/opencode")
     password_file = os.environ.get("SENTINEL_PASSWORD_FILE")
+    if password_file and not Path(password_file).is_file():
+        raise ValueError("Dedicated runtime password file is missing or not "
+                         f"a regular file: {password_file}")
     password = (Path(password_file).read_text().strip() if password_file
                 else os.environ.get("OPENCODE_SERVER_PASSWORD", ""))
     if not password:
         raise ValueError("Dedicated runtime password is required")
+    # Gateway key: prefer the dedicated key file mounted read-only (no key
+    # values in env files — mirrors the app's retired LITELLM_API_KEY_FILE
+    # mechanism); the env var stays as the fallback for isolated tests.
+    api_key_file = os.environ.get("SENTINEL_LLM_API_KEY_FILE", "").strip()
+    if api_key_file and not Path(api_key_file).is_file():
+        raise ValueError("Gateway key file is missing or not a regular "
+                         f"file: {api_key_file}")
+    api_key = (Path(api_key_file).read_text().strip() if api_key_file
+               else os.environ.get("SENTINEL_LLM_API_KEY", ""))
+    if not api_key:
+        raise ValueError("Gateway API key is required: set "
+                         "SENTINEL_LLM_API_KEY_FILE or SENTINEL_LLM_API_KEY")
     for folder in ("home", "config", "data", "cache", "state", "tmp"):
         (state / folder).mkdir(parents=True, exist_ok=True)
     workspace.mkdir(parents=True, exist_ok=True)
@@ -151,7 +166,7 @@ def main():
         "OPENCODE_DISABLE_MODELS_FETCH": "1",
         "OPENCODE_DISABLE_AUTOUPDATE": "1",
         "OPENCODE_SERVER_PASSWORD": password,
-        "SENTINEL_LLM_API_KEY": os.environ.get("SENTINEL_LLM_API_KEY", ""),
+        "SENTINEL_LLM_API_KEY": api_key,
     }
     os.chdir(workspace)
     os.execve(binary, [binary, "serve",

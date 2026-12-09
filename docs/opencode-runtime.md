@@ -45,7 +45,7 @@ which verifies exactly that binary).
 `runtime/compose.example.yml` is an optional, separate example: non-root,
 read-only filesystem, no capabilities, no public port, empty workspace,
 dedicated state volume, and no application checkout/developer HOME mounts.
-The deployment docker-compose.yml instead carries a commented activation stanza for this service: an operator uncomments it, creates the password file, provides the approved gateway URL/key, and mounts the password read-only into the app; until then the app fails closed.
+The deployment docker-compose.yml instead ships this service's stanza active: the app is OpenCode-only and fails closed without it. The deployment host builds the pinned image, creates the dedicated password file, sets the approved gateway URL in .env, and grants the runtime's uid 10001 read access to the two mounted secret files (they are owned by the deploy user, not uid 10001). The app container runs as uid 1000 and also reads the password file — true by default when the deploy user's uid is 1000, otherwise add a u:1000:r grant for it.
 
 The Docker image is x64-only; porting to ARM requires the matching release
 artifact/checksum. The image was built and readiness-smoked as UID 10001 with
@@ -53,7 +53,7 @@ read-only root, no capabilities, empty tmpfs workspace/state and
 `--network none`. No service was deployed. The V2 binary/launcher/plugin were
 also exercised with isolated directories and deterministic fake servers.
 
-## Deliberate activation (not performed by this branch)
+## Deliberate activation
 
 Provide only:
 
@@ -61,7 +61,7 @@ Provide only:
 | --- | --- |
 | `SENTINEL_LLM_URL` | Approved **local inference gateway** base URL ending `/v1`, not a direct on-demand llama-server port. On this stack: the LAN LiteLLM proxy, `http://192.168.0.46:4000/v1` — the litellm service is not on the stacks-shared network, so containers use the host LAN IP endpoint. Local GPU routes are cold-started on demand by the idle manager (one tenant at a time); chat/research timeouts already tolerate the boot delay. |
 | `SENTINEL_MODEL_ID` | Approved gateway alias selecting the runtime default: `deepseek-v4.1-flash` (the shipped default, served via the remote OpenCode Go route through LiteLLM), `qwen3.8-27b`, `qwen3.8-27b-abliterated`, `qwen3.8-flash-next`, `qwen4-35b` (Strata qwen4 tenant), `bolt`. All six are registered for dashboard selection; a custom explicit alias (isolated fixtures) is registered alongside them. Spend control is the gateway key's server-side model restriction — prefer a LiteLLM virtual key limited to these aliases. |
-| `SENTINEL_LLM_API_KEY` | Dedicated gateway key restricted server-side to that alias. Never mount developer credentials. |
+| `SENTINEL_LLM_API_KEY` | Dedicated gateway key restricted server-side to that alias. Never mount developer credentials. The activation stanza mounts the key file read-only into the runtime and the launcher reads it via `SENTINEL_LLM_API_KEY_FILE` (env fallback for isolated tests) — the key value never lands in env files. |
 | `SENTINEL_PASSWORD_FILE` | Dedicated runtime HTTP Basic password file; also mount it read-only in FastAPI. |
 
 For an eventual isolated build, from the repository root:
