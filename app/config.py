@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # plain path, no reasoning field.
     llm_reasoning_effort: str = ""
 
+    # Upstream gateway URL of the OpenCode V2 runtime's sentinel-local
+    # provider. Deployment-facing ONLY: docker-compose interpolates it into
+    # the runtime container's environment; the app itself never reads it.
+    # Declared here so Settings accepts it in the shared .env (extras are
+    # forbidden) where compose also finds it.
+    sentinel_llm_url: str = ""
+
     # Enable manual/nightly type-D research on the selected OpenCode backend.
     # No external search URL is needed. Default off prevents activation by
     # model selection.
