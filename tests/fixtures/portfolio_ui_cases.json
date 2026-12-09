@@ -2195,7 +2195,7 @@
         "name": "savings_block_all_functions_and_math",
         "start_marker": "        // ===================== Savings tracker (real money, EUR) =====================",
         "end_marker": "        // ===================== Monthly qv-mom portfolio =====================",
-        "sha256": "f2e5800885d52955de848401a0b6f33eb034a9910e5341a597c7c3fd033a734e"
+        "sha256": "cd5e797c4345ea87a7952f004a8a91eebad0156ec79dce3e7046216d3bbb3f1e"
       },
       {
         "name": "news_consult_block_renderNewsConsult_and_consultNews",

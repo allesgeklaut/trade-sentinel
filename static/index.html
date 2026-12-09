@@ -1568,7 +1568,7 @@
             margin: 4px 0 8px
         }
     </style>
-    <link rel="stylesheet" href="workspace.css?v=20261103c">
+    <link rel="stylesheet" href="workspace.css?v=20261209a">
 
 </head>
 
@@ -2031,8 +2031,8 @@
                 <span style="flex:1"></span>
                 <label for="savings-mode" style="font-size:11px;color:#7aaa81;display:inline-flex;align-items:center;gap:6px">Value scale
                     <select id="savings-mode" onchange="setSavingsMode(this.value)">
-                        <option value="eur" selected>EUR — actual values, one shared axis</option>
-                        <option value="pct">% (each line vs its own basis, 100 = break-even)</option>
+                        <option value="eur">EUR — actual values, one shared axis</option>
+                        <option value="pct" selected>% (each line vs its own basis, 100 = break-even)</option>
                     </select>
                 </label>
                 <span id="sv-range-bar" style="display:inline-flex;gap:4px;margin-left:10px">
@@ -2451,7 +2451,7 @@
          it without revalidating. A new HTML referencing a new URL forces the
          matching module to load. BUMP the token whenever portfolio.js or
          workspace.css changes (and keep both tags in step). -->
-    <script src="portfolio.js?v=20261103c"></script>
+    <script src="portfolio.js?v=20261209a"></script>
     <script>
         const GLOSSARY = {
             'close': 'Current closing price of the stock.',
@@ -5652,9 +5652,9 @@
         let savingsRange = '1Y';
         // Value scale: 'eur' (the tab's long-standing view — real money on one
         // shared axis) or 'pct' (equity / net contributed × 100, 100 =
-        // break-even). Default EUR: the % view is an addition, not a change of
-        // the tab's primary reading.
-        let savingsMode = 'eur';
+        // break-even). Default % (owner order 2026-12-09): the % view is the
+        // primary reading; EUR stays one toggle away.
+        let savingsMode = 'pct';
         // Last chart payloads, so a scale toggle is a pure redraw (no refetch).
         let savingsChartData = null;
         const SAVINGS_RANGE_LIMIT = { '6M': 190, '1Y': 380, 'MAX': 12000 };
